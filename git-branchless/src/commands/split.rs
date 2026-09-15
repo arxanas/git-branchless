@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use git_branchless_opts::{MoveOptions, ResolveRevsetOptions, Revset};
+use git_branchless_opts::{ MoveGeneralOptions, ResolveRevsetOptions, Revset};
 use git_branchless_revset::resolve_commits;
 use lib::{
     core::{
@@ -55,7 +55,8 @@ pub fn split(
     split_mode: SplitMode,
     messages: Vec<String>,
     wrap: Option<u8>,
-    move_options: &MoveOptions,
+    move_general_options: &MoveGeneralOptions,
+    resolve_merge_conflicts: bool,
     git_run_info: &GitRunInfo,
 ) -> EyreExitOr<()> {
     let repo = Repo::from_current_dir()?;
@@ -76,16 +77,15 @@ pub fn split(
     let pool = ThreadPoolBuilder::new().build()?;
     let repo_pool = RepoResource::new_pool(&repo)?;
 
-    let MoveOptions {
+    let MoveGeneralOptions {
         force_rewrite_public_commits,
         force_in_memory,
         force_on_disk,
         detect_duplicate_commits_via_patch_id,
-        resolve_merge_conflicts,
         dump_rebase_constraints,
         dump_rebase_plan,
         reparent,
-    } = *move_options;
+    } = *move_general_options;
 
     // reparenting is only relevant for non-Insert* modes
     let should_reparent =

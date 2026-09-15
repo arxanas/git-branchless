@@ -81,10 +81,14 @@ pub fn amend(
     }
 
     let build_options = BuildRebasePlanOptions {
-        force_rewrite_public_commits: move_options.force_rewrite_public_commits,
-        dump_rebase_constraints: move_options.dump_rebase_constraints,
-        dump_rebase_plan: move_options.dump_rebase_plan,
-        detect_duplicate_commits_via_patch_id: move_options.detect_duplicate_commits_via_patch_id,
+        force_rewrite_public_commits: move_options
+            .move_general_options
+            .force_rewrite_public_commits,
+        dump_rebase_constraints: move_options.move_general_options.dump_rebase_constraints,
+        dump_rebase_plan: move_options.move_general_options.dump_rebase_plan,
+        detect_duplicate_commits_via_patch_id: move_options
+            .move_general_options
+            .detect_duplicate_commits_via_patch_id,
     };
     let commits_to_verify = dag.query_descendants(CommitSet::from(head_oid))?;
     let commits_to_verify = dag.filter_visible_commits(commits_to_verify)?;
@@ -227,11 +231,14 @@ pub fn amend(
 
     let rebase_plan = {
         let build_options = BuildRebasePlanOptions {
-            force_rewrite_public_commits: move_options.force_rewrite_public_commits,
+            force_rewrite_public_commits: move_options
+                .move_general_options
+                .force_rewrite_public_commits,
             detect_duplicate_commits_via_patch_id: move_options
+                .move_general_options
                 .detect_duplicate_commits_via_patch_id,
-            dump_rebase_constraints: move_options.dump_rebase_constraints,
-            dump_rebase_plan: move_options.dump_rebase_plan,
+            dump_rebase_constraints: move_options.move_general_options.dump_rebase_constraints,
+            dump_rebase_plan: move_options.move_general_options.dump_rebase_plan,
         };
         let children = dag.query_children(CommitSet::from(head_oid))?;
         let descendants = dag.query_descendants(children)?;
@@ -265,7 +272,7 @@ pub fn amend(
                 .collect();
             builder.move_subtree(descendant_oid, parent_oids.clone())?;
 
-            if move_options.reparent {
+            if move_options.move_general_options.reparent {
                 builder.reparent_commit(descendant_oid, parent_oids, &repo)?;
             }
         }
@@ -285,11 +292,11 @@ pub fn amend(
         let execute_options = ExecuteRebasePlanOptions {
             now,
             event_tx_id,
-            force_in_memory: move_options.force_in_memory,
-            force_on_disk: move_options.force_on_disk,
+            force_in_memory: move_options.move_general_options.force_in_memory,
+            force_on_disk: move_options.move_general_options.force_on_disk,
             dry_run: false,
             preserve_timestamps: get_restack_preserve_timestamps(&repo)?,
-            resolve_merge_conflicts: move_options.resolve_merge_conflicts,
+            resolve_merge_conflicts: move_options.move_conflict_options.resolve_merge_conflicts,
             check_out_commit_options: CheckOutCommitOptions {
                 additional_args: Default::default(),
                 force_detach: false,

@@ -22,7 +22,9 @@ use lib::util::{ExitCode, EyreExitOr};
 use rayon::ThreadPoolBuilder;
 use tracing::instrument;
 
-use git_branchless_opts::{MoveOptions, ResolveRevsetOptions, Revset};
+use git_branchless_opts::{
+    MoveConflictOptions, MoveGeneralOptions, MoveOptions, ResolveRevsetOptions, Revset,
+};
 use git_branchless_revset::resolve_commits;
 use lib::core::config::{
     Hint, get_hint_enabled, get_hint_string, get_restack_preserve_timestamps,
@@ -262,14 +264,19 @@ pub fn r#move(
     drop(base_oids);
 
     let MoveOptions {
-        force_rewrite_public_commits,
-        force_in_memory,
-        force_on_disk,
-        detect_duplicate_commits_via_patch_id,
-        resolve_merge_conflicts,
-        dump_rebase_constraints,
-        dump_rebase_plan,
-        reparent,
+        move_general_options:
+            MoveGeneralOptions {
+                force_rewrite_public_commits,
+                force_in_memory,
+                force_on_disk,
+                detect_duplicate_commits_via_patch_id,
+                dump_rebase_constraints,
+                dump_rebase_plan,
+                reparent,
+            },
+        move_conflict_options: MoveConflictOptions {
+            resolve_merge_conflicts,
+        },
     } = *move_options;
     let now = SystemTime::now();
     let event_tx_id = event_log_db.make_transaction_id(now, "move")?;

@@ -197,7 +197,8 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
             revset,
             messages,
             wrap,
-            move_options,
+            move_general_options,
+            resolve_merge_conflicts,
         } => {
             let split_mode = match (before, detach, discard) {
                 (false, true, false) => split::SplitMode::DetachAfter,
@@ -220,7 +221,8 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
                 split_mode,
                 messages,
                 wrap,
-                &move_options,
+                &move_general_options,
+                resolve_merge_conflicts,
                 &git_run_info,
             )?
         }
