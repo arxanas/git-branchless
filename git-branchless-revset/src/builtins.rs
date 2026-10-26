@@ -14,16 +14,16 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use tracing::{instrument, warn};
 
-use eyre::Context as EyreContext;
+use eyre::{Context as EyreContext, eyre};
 use lazy_static::lazy_static;
 
-use crate::Expr;
 use crate::eval::{
     Context, EvalError, EvalResult, eval_number_rhs, eval0, eval0_or_1, eval0_or_1_pattern, eval1,
-    eval1_pattern, eval2,
+    eval1_pattern, eval2, eval2_lazy,
 };
 use crate::pattern::{Pattern, make_pattern_matcher_set};
 use crate::pattern::{PatternError, PatternMatcher};
+use crate::{Expr, eval};
 
 type FnType =
     &'static (dyn Fn(&mut Context, &str, &[Expr], &Option<&CommitSet>) -> EvalResult + Sync);
@@ -62,6 +62,8 @@ lazy_static! {
             ("committer.date", &fn_committer_date),
             ("exactly", &fn_exactly),
             ("current", &fn_current),
+            ("input", &fn_input),
+            ("pipe", &fn_pipe),
             ("merges", &fn_merges),
             ("tests.passed", &fn_tests_passed),
             ("tests.failed", &fn_tests_failed),
@@ -582,6 +584,7 @@ fn fn_current(ctx: &mut Context, name: &str, args: &[Expr], _: &Option<&CommitSe
         effects: ctx.effects,
         repo: ctx.repo,
         dag: &mut dag,
+        pipe_input: None,
     };
     let expr = eval1(&mut ctx, name, args)?;
 
@@ -615,6 +618,20 @@ fn fn_current(ctx: &mut Context, name: &str, args: &[Expr], _: &Option<&CommitSe
         }
     }
     Ok(result.into_iter().collect::<CommitSet>())
+}
+
+#[instrument]
+fn fn_input(ctx: &mut Context, name: &str, args: &[Expr], _: &Option<&CommitSet>) -> EvalResult {
+    ctx.pipe_input.clone().ok_or(EvalError::OtherError(eyre!(
+        "FIXME: input() called with no input available"
+    )))
+}
+
+#[instrument]
+fn fn_pipe(ctx: &mut Context, name: &str, args: &[Expr], _: &Option<&CommitSet>) -> EvalResult {
+    let (lhs, rhs) = eval2_lazy(ctx, name, args, false)?;
+    let rhs = eval(ctx.effects, ctx.repo, ctx.dag, rhs, Some(lhs))?;
+    Ok(rhs)
 }
 
 #[instrument]

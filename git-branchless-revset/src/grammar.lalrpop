@@ -7,6 +7,7 @@ grammar;
 // `Expr`s bind less tightly than the higher-numbered `Expr`s.
 
 pub Expr: Expr<'input> = {
+    <lhs:Expr> "|>" <rhs:Expr2> => Expr::FunctionCall(Cow::Borrowed("pipe"), vec![lhs, rhs]),
     <lhs:Expr> "|"  <rhs:Expr2> => Expr::FunctionCall(Cow::Borrowed("union"), vec![lhs, rhs]),
     <lhs:Expr> "+"  <rhs:Expr2> => Expr::FunctionCall(Cow::Borrowed("union"), vec![lhs, rhs]),
     <lhs:Expr> "or" <rhs:Expr2> => Expr::FunctionCall(Cow::Borrowed("union"), vec![lhs, rhs]),

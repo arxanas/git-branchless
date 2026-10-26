@@ -23,6 +23,8 @@ pub(super) struct Context<'a> {
     pub effects: &'a Effects,
     pub repo: &'a Repo,
     pub dag: &'a mut Dag,
+
+    pub pipe_input: Option<CommitSet>,
 }
 
 #[derive(Debug, Error)]
@@ -107,7 +109,13 @@ pub type EvalResult = Result<CommitSet, EvalError>;
 
 /// Evaluate the provided revset expression.
 #[instrument]
-pub fn eval(effects: &Effects, repo: &Repo, dag: &mut Dag, expr: &Expr) -> EvalResult {
+pub fn eval(
+    effects: &Effects,
+    repo: &Repo,
+    dag: &mut Dag,
+    expr: &Expr,
+    pipe_input: Option<CommitSet>,
+) -> EvalResult {
     let (effects, _progress) =
         effects.start_operation(OperationType::EvaluateRevset(Arc::new(expr.to_string())));
 
@@ -115,6 +123,7 @@ pub fn eval(effects: &Effects, repo: &Repo, dag: &mut Dag, expr: &Expr) -> EvalR
         effects: &effects,
         repo,
         dag,
+        pipe_input,
     };
     let commits = eval_inner(&mut ctx, expr, &None)?;
     Ok(commits)
@@ -328,6 +337,28 @@ pub(super) fn eval2(
 }
 
 #[instrument]
+/// Evaluate the lhs and return it with the un-evaluated rhs.
+pub(super) fn eval2_lazy<'a>(
+    ctx: &mut Context,
+    function_name: &str,
+    args: &'a [Expr<'a>],
+    limit_rhs: bool,
+) -> Result<(CommitSet, &'a Expr<'a>), EvalError> {
+    match args {
+        [lhs, rhs] => {
+            let lhs = eval_inner(ctx, lhs, &None)?;
+            Ok((lhs, rhs))
+        }
+
+        args => Err(EvalError::ArityMismatch {
+            function_name: function_name.to_string(),
+            expected_arities: vec![2],
+            actual_arity: args.len(),
+        }),
+    }
+}
+
+#[instrument]
 pub(super) fn eval_number_rhs(
     ctx: &mut Context,
     function_name: &str,
@@ -370,7 +401,7 @@ mod tests {
         dag: &mut Dag,
         expr: &Expr,
     ) -> eyre::Result<Vec<Commit<'a>>> {
-        let result = eval(effects, repo, dag, expr)?;
+        let result = eval(effects, repo, dag, expr, None)?;
         let mut commits: Vec<Commit> = dag
             .commit_set_to_vec(&result)?
             .into_iter()
@@ -1256,6 +1287,83 @@ mod tests {
             )
             "#);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_eval_pipe() -> eyre::Result<()> {
+        let git = make_git()?;
+        git.init_repo()?;
+
+        git.detach_head()?;
+        git.commit_file("test1", 1)?;
+        git.commit_file("test2", 2)?;
+
+        let effects = Effects::new_suppress_for_test(Glyphs::text());
+        let repo = git.get_repo()?;
+        let conn = repo.get_db_conn()?;
+        let event_log_db = EventLogDb::new(&conn)?;
+        let event_replayer = EventReplayer::from_event_log_db(&effects, &repo, &event_log_db)?;
+        let event_cursor = event_replayer.make_default_cursor();
+        let references_snapshot = repo.get_references_snapshot()?;
+        let mut dag = Dag::open_and_sync(
+            &effects,
+            &repo,
+            &event_replayer,
+            event_cursor,
+            &references_snapshot,
+        )?;
+
+        {
+            let expr = Expr::FunctionCall(
+                Cow::Borrowed("pipe"),
+                vec![
+                    Expr::FunctionCall(Cow::Borrowed("all"), vec![]),
+                    Expr::FunctionCall(
+                        Cow::Borrowed("heads"),
+                        vec![Expr::FunctionCall(Cow::Borrowed("input"), vec![])],
+                    ),
+                ],
+            );
+            insta::assert_debug_snapshot!(eval_and_sort(&effects, &repo, &mut dag, &expr), @r###"
+            Ok(
+                [
+                    Commit {
+                        inner: Commit {
+                            id: 96d1c37a3d4363611c49f7e52186e189a04c531f,
+                            summary: "create test2.txt",
+                        },
+                    },
+                ],
+            )
+            "###);
+        }
+
+        {
+            let expr = Expr::FunctionCall(
+                Cow::Borrowed("pipe"),
+                vec![
+                    Expr::FunctionCall(Cow::Borrowed("all"), vec![]),
+                    Expr::FunctionCall(
+                        Cow::Borrowed("roots"),
+                        vec![Expr::FunctionCall(Cow::Borrowed("input"), vec![])],
+                    ),
+                ],
+            );
+            insta::assert_debug_snapshot!(eval_and_sort(&effects, &repo, &mut dag, &expr), @r###"
+            Ok(
+                [
+                    Commit {
+                        inner: Commit {
+                            id: f777ecc9b0db5ed372b2615695191a8a17f79f24,
+                            summary: "create initial.txt",
+                        },
+                    },
+                ],
+            )
+            "###);
+        }
+
         Ok(())
     }
 
