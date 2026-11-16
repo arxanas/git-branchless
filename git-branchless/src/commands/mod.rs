@@ -195,6 +195,8 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
             files,
             resolve_revset_options,
             revset,
+            messages,
+            wrap,
             move_options,
         } => {
             let split_mode = match (before, detach, discard) {
@@ -216,6 +218,8 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
                 &resolve_revset_options,
                 files,
                 split_mode,
+                messages,
+                wrap,
                 &move_options,
                 &git_run_info,
             )?

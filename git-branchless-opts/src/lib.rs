@@ -711,6 +711,13 @@ pub enum Command {
         #[clap(action, short = 'D', long = "discard", conflicts_with("detach"))]
         discard: bool,
 
+        /// The commit message to use. Multiple messages will be combined as
+        /// separate paragraphs, similar to `git commit`. If not provided, a
+        /// default message will be generated from the split diff.
+        // TODO: what to do about -M here; -m is much more natural, but is occupied by --merge, which is much less used
+        #[clap(value_parser, short = 'M', long = "message")]
+        messages: Vec<String>,
+
         /// Options for resolving revset expressions.
         #[clap(flatten)]
         resolve_revset_options: ResolveRevsetOptions,
@@ -718,6 +725,10 @@ pub enum Command {
         /// Options for moving commits.
         #[clap(flatten)]
         move_options: MoveOptions,
+
+        /// The width at which to wrap supplied commit messages.
+        #[clap(value_parser, long, requires("messages"))]
+        wrap: Option<u8>,
     },
 
     /// Push commits to a remote.
