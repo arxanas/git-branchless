@@ -412,6 +412,27 @@ fn test_symbolic_transaction_ref() -> eyre::Result<()> {
     Ok(())
 }
 
+#[test]
+fn test_checkout_orphan_branch() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_reference_transactions()? {
+        return Ok(());
+    }
+
+    git.init_repo()?;
+
+    // See #1455 and #1708: reference transaction hook should not panic when
+    // checking out an unborn branch.
+    let (_stdout, stderr) = git.run(&["checkout", "--orphan", "orphan-branch"])?;
+    insta::assert_snapshot!(stderr, @"
+    Switched to a new branch 'orphan-branch'
+    branchless: processing checkout
+    ");
+
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn test_git_rebase_multiple_fixup_does_not_strand_commits() -> eyre::Result<()> {
