@@ -210,11 +210,11 @@ fn test_sync_pull_with_local_changes_on_draft_branch() -> eyre::Result<()> {
         ..Default::default()
     })?;
     cloned_repo.run(&["checkout", "-b", "topic"])?;
-    let topic = cloned_repo.commit_file("draft", 2)?;
+    cloned_repo.commit_file("draft", 2)?;
     original_repo.commit_file_with_contents("shared", 3, "upstream\n")?;
 
     cloned_repo.write_file_txt("shared", "local edits\n")?;
-    cloned_repo.branchless_with_options(
+    let (stdout, stderr) = cloned_repo.branchless_with_options(
         "sync",
         &["--pull"],
         &GitRunOptions {
@@ -222,44 +222,49 @@ fn test_sync_pull_with_local_changes_on_draft_branch() -> eyre::Result<()> {
             ..Default::default()
         },
     )?;
-    assert_eq!(
-        cloned_repo.run(&["rev-parse", "topic"])?.0.trim(),
-        topic.to_string()
-    );
-    assert_eq!(
-        cloned_repo
-            .run(&["symbolic-ref", "--short", "HEAD"])?
-            .0
-            .trim(),
-        "topic"
-    );
-    assert!(
-        cloned_repo
-            .run(&["diff", "--", "shared.txt"])?
-            .0
-            .contains("+local edits")
-    );
+    insta::assert_snapshot!(remove_nondeterministic_lines(stdout), @"
+    branchless: running command: <git-executable> fetch --all
+    Fast-forwarding branch master to 0a0b701 create shared.txt
+    Attempting rebase in-memory...
+    [1/1] Committed as: 3326976 create draft.txt
+    ");
+    insta::assert_snapshot!(remove_nondeterministic_lines(stderr), @"
+    branchless: processing 1 update: remote branch origin/master
+    From file:///tmp/<repo-name>/original
+       ed25198..0a0b701  master     -> origin/master
+    Cannot check out the rewritten HEAD: error: Entry 'shared.txt' not uptodate. Cannot merge.
+    ");
+    insta::assert_snapshot!(cloned_repo.run(&["status", "--porcelain"])?.0, @" M shared.txt");
 
     // Keep unrelated staged work across the retry.
     cloned_repo.run(&["checkout", "--", "shared.txt"])?;
     cloned_repo.write_file_txt("draft", "staged edits\n")?;
     cloned_repo.run(&["add", "draft.txt"])?;
-    cloned_repo.branchless("sync", &["--pull"])?;
-    assert_eq!(
-        cloned_repo.run(&["rev-parse", "HEAD^"])?.0,
-        cloned_repo.run(&["rev-parse", "origin/master"])?.0
-    );
-    assert_eq!(
-        cloned_repo
-            .run(&["rev-list", "--count", "master..topic"])?
-            .0
-            .trim(),
-        "1"
-    );
-    assert_eq!(
-        cloned_repo.run(&["show", ":draft.txt"])?.0,
-        "staged edits\n"
-    );
+    let (stdout, stderr) = cloned_repo.branchless("sync", &["--pull"])?;
+    insta::assert_snapshot!(remove_nondeterministic_lines(stdout), @"
+    branchless: running command: <git-executable> fetch --all
+    Not updating branch master at 0a0b701 create shared.txt
+    Attempting rebase in-memory...
+    [1/1] Committed as: 3326976 create draft.txt
+    branchless: processing 1 update: branch topic
+    branchless: processing 1 rewritten commit
+    branchless: running command: <git-executable> checkout topic --
+    M	draft.txt
+    In-memory rebase succeeded.
+    Synced 04f6b5d create draft.txt
+    ");
+    insta::assert_snapshot!(remove_nondeterministic_lines(stderr), @"
+    branchless: creating working copy snapshot
+    Previous HEAD position was 04f6b5d create draft.txt
+    branchless: processing checkout
+    ");
+    insta::assert_snapshot!(cloned_repo.run(&["status", "--porcelain"])?.0, @"M  draft.txt");
+    insta::assert_snapshot!(cloned_repo.smartlog()?, @"
+    :
+    O 0a0b701 (master) create shared.txt
+    |
+    @ 3326976 (> topic) create draft.txt
+    ");
     Ok(())
 }
 
