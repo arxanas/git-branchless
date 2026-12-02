@@ -60,6 +60,18 @@ pub struct ResolveRevsetOptions {
 /// Options for moving commits.
 #[derive(Args, Debug)]
 pub struct MoveOptions {
+    /// Options for moving commits.
+    #[clap(flatten)]
+    pub move_general_options: MoveGeneralOptions,
+
+    /// Options for resolving conflicts while moving commits.
+    #[clap(flatten)]
+    pub move_conflict_options: MoveConflictOptions,
+}
+
+/// Options for moving commits.
+#[derive(Args, Debug)]
+pub struct MoveGeneralOptions {
     /// Force moving public commits, even though other people may have access to
     /// those commits.
     #[clap(action, short = 'f', long = "force-rewrite", visible_alias = "fr")]
@@ -81,11 +93,6 @@ pub struct MoveOptions {
     #[clap(action(clap::ArgAction::SetFalse), long = "no-deduplicate-commits")]
     pub detect_duplicate_commits_via_patch_id: bool,
 
-    /// Attempt to resolve merge conflicts, if any. If a merge conflict
-    /// occurs and this option is not set, the operation is aborted.
-    #[clap(action, name = "merge", short = 'm', long = "merge")]
-    pub resolve_merge_conflicts: bool,
-
     /// Keep all contents of descendant commits exactly the same (i.e. "reparent" them).
     /// This can be useful when applying formatting or refactoring changes.
     /// Use with care if the descendants are moved from a far-away branch, as it may
@@ -102,6 +109,15 @@ pub struct MoveOptions {
     /// executing it.
     #[clap(action, long = "debug-dump-rebase-plan")]
     pub dump_rebase_plan: bool,
+}
+
+/// Options for resolving conflicts while moving commits.
+#[derive(Args, Debug)]
+pub struct MoveConflictOptions {
+    /// Attempt to resolve merge conflicts, if any. If a merge conflict
+    /// occurs and this option is not set, the operation is aborted.
+    #[clap(action, name = "merge", short = 'm', long = "merge")]
+    pub resolve_merge_conflicts: bool,
 }
 
 /// Options for traversing commits.
@@ -711,13 +727,28 @@ pub enum Command {
         #[clap(action, short = 'D', long = "discard", conflicts_with("detach"))]
         discard: bool,
 
+        /// The commit message to use. Multiple messages will be combined as
+        /// separate paragraphs, similar to `git commit`. If not provided, a
+        /// default message will be generated from the split diff.
+        #[clap(value_parser, short = 'm', long = "message")]
+        messages: Vec<String>,
+
         /// Options for resolving revset expressions.
         #[clap(flatten)]
         resolve_revset_options: ResolveRevsetOptions,
 
         /// Options for moving commits.
         #[clap(flatten)]
-        move_options: MoveOptions,
+        move_general_options: MoveGeneralOptions,
+
+        /// Attempt to resolve merge conflicts, if any. If a merge conflict
+        /// occurs and this option is not set, the operation is aborted.
+        #[clap(action, name = "merge", long = "merge")]
+        resolve_merge_conflicts: bool,
+
+        /// The width at which to wrap supplied commit messages.
+        #[clap(value_parser, long, requires("messages"))]
+        wrap: Option<u8>,
     },
 
     /// Push commits to a remote.

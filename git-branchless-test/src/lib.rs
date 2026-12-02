@@ -65,8 +65,8 @@ use thiserror::Error;
 use tracing::{debug, info, instrument, warn};
 
 use git_branchless_opts::{
-    MoveOptions, ResolveRevsetOptions, Revset, TestArgs, TestExecutionStrategy, TestSearchStrategy,
-    TestSubcommand,
+    MoveConflictOptions, MoveGeneralOptions, MoveOptions, ResolveRevsetOptions, Revset, TestArgs,
+    TestExecutionStrategy, TestSearchStrategy, TestSubcommand,
 };
 use git_branchless_revset::resolve_commits;
 
@@ -386,14 +386,20 @@ BUG: Expected resolved_interactive ({resolved_interactive:?}) to match interacti
                 }
             };
             let MoveOptions {
-                force_rewrite_public_commits,
-                force_in_memory: _,
-                force_on_disk,
-                detect_duplicate_commits_via_patch_id,
-                resolve_merge_conflicts,
-                dump_rebase_constraints,
-                dump_rebase_plan,
-                reparent: _, // always implied
+                move_general_options:
+                    MoveGeneralOptions {
+                        force_rewrite_public_commits,
+                        force_in_memory: _,
+                        force_on_disk,
+                        detect_duplicate_commits_via_patch_id,
+                        dump_rebase_constraints,
+                        dump_rebase_plan,
+                        reparent: _, // always implied
+                    },
+                move_conflict_options:
+                    MoveConflictOptions {
+                        resolve_merge_conflicts,
+                    },
             } = move_options;
 
             if *resolve_merge_conflicts {

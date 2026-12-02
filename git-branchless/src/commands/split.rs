@@ -1,6 +1,8 @@
 //! Split commits, extracting changes from a single commit into separate commits.
 
 use eyre::Context;
+use lib::git::message_prettify;
+use lib::git::message_wrap;
 use rayon::ThreadPoolBuilder;
 use std::{
     fmt::Write,
@@ -8,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use git_branchless_opts::{MoveOptions, ResolveRevsetOptions, Revset};
+use git_branchless_opts::{ MoveGeneralOptions, ResolveRevsetOptions, Revset};
 use git_branchless_revset::resolve_commits;
 use lib::{
     core::{
@@ -51,7 +53,10 @@ pub fn split(
     resolve_revset_options: &ResolveRevsetOptions,
     files_to_extract: Vec<String>,
     split_mode: SplitMode,
-    move_options: &MoveOptions,
+    messages: Vec<String>,
+    wrap: Option<u8>,
+    move_general_options: &MoveGeneralOptions,
+    resolve_merge_conflicts: bool,
     git_run_info: &GitRunInfo,
 ) -> EyreExitOr<()> {
     let repo = Repo::from_current_dir()?;
@@ -72,16 +77,15 @@ pub fn split(
     let pool = ThreadPoolBuilder::new().build()?;
     let repo_pool = RepoResource::new_pool(&repo)?;
 
-    let MoveOptions {
+    let MoveGeneralOptions {
         force_rewrite_public_commits,
         force_in_memory,
         force_on_disk,
         detect_duplicate_commits_via_patch_id,
-        resolve_merge_conflicts,
         dump_rebase_constraints,
         dump_rebase_plan,
         reparent,
-    } = *move_options;
+    } = *move_general_options;
 
     // reparenting is only relevant for non-Insert* modes
     let should_reparent =
@@ -294,7 +298,12 @@ pub fn split(
             .find_tree(temp_tree_oid)?
             .expect("should have been found");
     }
-    let message = {
+
+    let message = if !messages.is_empty() {
+        let message = messages.join("\n\n");
+        let message = message_prettify(message.trim(), None)?;
+        message_wrap(&repo, &message, wrap)
+    } else {
         let (old_tree, new_tree) = if let SplitMode::InsertBefore = &split_mode {
             (&parent_tree, &remainder_tree)
         } else {
@@ -307,7 +316,8 @@ pub fn split(
             0, // we don't care about the context here
         )?;
 
-        summarize_diff_for_temporary_commit(&diff)?
+        summarize_diff_for_temporary_commit(&diff)
+            .map(|message| format!("temp(split): {message}"))?
     };
 
     // before => split commit is created on parent as "extracted", target is
@@ -322,7 +332,7 @@ pub fn split(
             None,
             &target_commit.get_author(),
             &target_commit.get_committer(),
-            format!("temp(split): {message}").as_str(),
+            &message,
             &remainder_tree,
             parent_commits.iter().collect(),
         )?
@@ -376,7 +386,7 @@ pub fn split(
                 None,
                 &target_commit.get_author(),
                 &target_commit.get_committer(),
-                format!("temp(split): {message}").as_str(),
+                &message,
                 &extracted_tree,
                 if let SplitMode::InsertBefore = &split_mode {
                     parent_commits.iter().collect()

@@ -1492,6 +1492,7 @@ dependencies = [
  "rusqlite",
  "sapling-dag",
  "scm-diff-editor",
+ "textwrap",
  "thiserror 2.0.21",
  "tracing",
  "tracing-chrome",

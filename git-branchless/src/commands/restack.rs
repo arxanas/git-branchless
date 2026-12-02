@@ -66,7 +66,9 @@ use lib::util::{ExitCode, EyreExitOr};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tracing::{instrument, warn};
 
-use git_branchless_opts::{MoveOptions, ResolveRevsetOptions, Revset};
+use git_branchless_opts::{
+    MoveConflictOptions, MoveGeneralOptions, MoveOptions, ResolveRevsetOptions, Revset,
+};
 use git_branchless_revset::resolve_commits;
 use git_branchless_smartlog::smartlog;
 use lib::core::config::get_restack_preserve_timestamps;
@@ -311,14 +313,19 @@ pub fn restack(
     };
 
     let MoveOptions {
-        force_rewrite_public_commits,
-        force_in_memory,
-        force_on_disk,
-        detect_duplicate_commits_via_patch_id,
-        resolve_merge_conflicts,
-        dump_rebase_constraints,
-        dump_rebase_plan,
-        reparent,
+        move_general_options:
+            MoveGeneralOptions {
+                force_rewrite_public_commits,
+                force_in_memory,
+                force_on_disk,
+                detect_duplicate_commits_via_patch_id,
+                dump_rebase_constraints,
+                dump_rebase_plan,
+                reparent,
+            },
+        move_conflict_options: MoveConflictOptions {
+            resolve_merge_conflicts,
+        },
     } = *move_options;
     let build_options = BuildRebasePlanOptions {
         force_rewrite_public_commits,

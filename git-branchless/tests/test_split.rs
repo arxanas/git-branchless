@@ -57,6 +57,45 @@ fn test_split_detached_head() -> eyre::Result<()> {
 }
 
 #[test]
+fn test_split_with_message() -> eyre::Result<()> {
+    let git = make_git()?;
+    git.init_repo()?;
+    git.detach_head()?;
+
+    git.write_file_txt("test1", "contents1")?;
+    git.write_file_txt("test2", "contents2")?;
+    git.run(&["add", "."])?;
+    git.run(&["commit", "-m", "first commit"])?;
+
+    {
+        let (stdout, _stderr) = git.branchless("smartlog", &[])?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        @ 4d11d02 first commit
+        ");
+    }
+
+    {
+        let (stdout, _stderr) = git.branchless(
+            "split",
+            &["HEAD", "test2.txt", "--message", "message from arguments"],
+        )?;
+        insta::assert_snapshot!(&stdout, @"
+        branchless: running command: <git-executable> checkout 8e5c74b7a1f09fc7ee1754763c810e3f00fe9b05 --
+        Nothing to restack.
+        O f777ecc (master) create initial.txt
+        |
+        @ 8e5c74b first commit
+        |
+        o 6c97aa0 message from arguments
+        ");
+    }
+
+    Ok(())
+}
+
+#[test]
 fn test_split_added_file() -> eyre::Result<()> {
     let git = make_git()?;
     git.init_repo()?;

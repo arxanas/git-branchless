@@ -787,4 +787,92 @@ mod tests {
         "##);
         Ok(())
     }
+
+    #[test]
+    fn test_revset_parse_pipes() -> eyre::Result<()> {
+        insta::assert_debug_snapshot!(parse("pipe(a, input())"), @r##"
+        Ok(
+            FunctionCall(
+                "pipe",
+                [
+                    Name(
+                        "a",
+                    ),
+                    FunctionCall(
+                        "input",
+                        [],
+                    ),
+                ],
+            ),
+        )
+        "##);
+        insta::assert_debug_snapshot!(parse("pipe(pipe(a, input()), input())"), @r##"
+            Ok(
+                FunctionCall(
+                    "pipe",
+                    [
+                        FunctionCall(
+                            "pipe",
+                            [
+                                Name(
+                                    "a",
+                                ),
+                                FunctionCall(
+                                    "input",
+                                    [],
+                                ),
+                            ],
+                        ),
+                        FunctionCall(
+                            "input",
+                            [],
+                        ),
+                    ],
+                ),
+            )
+        "##);
+
+        insta::assert_debug_snapshot!(parse("a |> input()"), @r##"
+        Ok(
+            FunctionCall(
+                "pipe",
+                [
+                    Name(
+                        "a",
+                    ),
+                    FunctionCall(
+                        "input",
+                        [],
+                    ),
+                ],
+            ),
+        )
+        "##);
+        insta::assert_debug_snapshot!(parse("a |> input() |> input()"), @r##"
+            Ok(
+                FunctionCall(
+                    "pipe",
+                    [
+                        FunctionCall(
+                            "pipe",
+                            [
+                                Name(
+                                    "a",
+                                ),
+                                FunctionCall(
+                                    "input",
+                                    [],
+                                ),
+                            ],
+                        ),
+                        FunctionCall(
+                            "input",
+                            [],
+                        ),
+                    ],
+                ),
+            )
+        "##);
+        Ok(())
+    }
 }
