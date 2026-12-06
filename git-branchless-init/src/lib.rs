@@ -466,6 +466,7 @@ fn set_configs(
     r#in: &mut impl BufRead,
     effects: &Effects,
     repo: &Repo,
+    git_run_info: &GitRunInfo,
     config: &mut Config,
     main_branch_name: Option<&str>,
 ) -> eyre::Result<()> {
@@ -517,19 +518,21 @@ fn set_configs(
         },
     };
 
-    config.set("branchless.core.mainBranch", main_branch_name.as_str())?;
-
-    // Older installations wrote mainBranch to the repository's main config
-    // file. That value overrides the isolated config included by Git, so keep
-    // an existing legacy entry in sync when the main branch is changed.
-    let mut local_config = Config::open(&repo.get_path().join("config"))?;
-    if local_config
-        .get::<String, _>("branchless.core.mainBranch")?
-        .is_some()
-    {
-        local_config.set("branchless.core.mainBranch", main_branch_name)?;
-    }
-
+    // Keep mainBranch in the main local config. Older installations wrote it
+    // there as well, and a local value overrides the isolated config included
+    // by Git, so replacing it here prevents a stale branch name from winning.
+    git_run_info.run_silent(
+        repo,
+        None,
+        &[
+            "config",
+            "--local",
+            "--replace-all",
+            "branchless.core.mainBranch",
+            main_branch_name.as_str(),
+        ],
+        Default::default(),
+    )?;
     config.set("advice.detachedHead", false)?;
     config.set("log.excludeDecoration", "refs/branchless/*")?;
 
@@ -625,7 +628,14 @@ fn command_init(
     let readonly_config = repo.get_readonly_config()?;
     let mut config = create_isolated_config(effects, &repo, readonly_config.into_config())?;
 
-    set_configs(&mut in_, effects, &repo, &mut config, main_branch_name)?;
+    set_configs(
+        &mut in_,
+        effects,
+        &repo,
+        git_run_info,
+        &mut config,
+        main_branch_name,
+    )?;
     install_hooks(effects, git_run_info, &repo)?;
     install_aliases(
         effects,
