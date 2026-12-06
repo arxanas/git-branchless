@@ -434,7 +434,7 @@ fn test_help_flag() -> eyre::Result<()> {
 }
 
 #[test]
-fn test_init_explicit_main_branch_name() -> eyre::Result<()> {
+fn test_init_explicit_main_branch_name_updates_legacy_local_config() -> eyre::Result<()> {
     let git = make_git()?;
 
     git.init_repo_with_options(&GitInitOptions {
@@ -444,8 +444,10 @@ fn test_init_explicit_main_branch_name() -> eyre::Result<()> {
 
     {
         // Set the default branch to ensure `--main-branch` takes precedence
-        // over the repo default.
+        // over the repo default. A legacy mainBranch in the main config must
+        // also be updated, since it overrides the isolated branchless config.
         git.run(&["config", "init.defaultBranch", "repo-default-branch"])?;
+        git.run(&["config", "branchless.core.mainBranch", "stable"])?;
 
         git.branchless("init", &["--main-branch", "foo"])?;
         git.run(&["checkout", "-b", "foo"])?;

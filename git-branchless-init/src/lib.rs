@@ -517,7 +517,19 @@ fn set_configs(
         },
     };
 
-    config.set("branchless.core.mainBranch", main_branch_name)?;
+    config.set("branchless.core.mainBranch", main_branch_name.as_str())?;
+
+    // Older installations wrote mainBranch to the repository's main config
+    // file. That value overrides the isolated config included by Git, so keep
+    // an existing legacy entry in sync when the main branch is changed.
+    let mut local_config = Config::open(&repo.get_path().join("config"))?;
+    if local_config
+        .get::<String, _>("branchless.core.mainBranch")?
+        .is_some()
+    {
+        local_config.set("branchless.core.mainBranch", main_branch_name)?;
+    }
+
     config.set("advice.detachedHead", false)?;
     config.set("log.excludeDecoration", "refs/branchless/*")?;
 
