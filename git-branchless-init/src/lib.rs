@@ -521,7 +521,7 @@ fn set_configs(
     // Keep mainBranch in the main local config. Older installations wrote it
     // there as well, and a local value overrides the isolated config included
     // by Git, so replacing it here prevents a stale branch name from winning.
-    git_run_info.run_silent(
+    let _ = git_run_info.run_silent(
         repo,
         None,
         &[
