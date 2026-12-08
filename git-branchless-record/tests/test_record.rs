@@ -172,6 +172,45 @@ fn test_record_staged_changes() -> eyre::Result<()> {
 }
 
 #[test]
+fn test_record_intent_to_add_file() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_reference_transactions()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+
+    git.commit_file("test1", 1)?;
+    git.write_file_txt("test2", "test2 contents\n")?;
+    git.run(&["add", "--intent-to-add", "test2.txt"])?;
+
+    {
+        let (stdout, _stderr) = git.branchless("record", &["-m", "foo"])?;
+        insta::assert_snapshot!(stdout, @"
+        [master 1a67df6] foo
+         1 file changed, 1 insertion(+)
+         create mode 100644 test2.txt
+        ");
+    }
+
+    {
+        let (stdout, _stderr) = git.run(&["show", "--stat", "--oneline"])?;
+        insta::assert_snapshot!(stdout, @"
+        1a67df6 foo
+         test2.txt | 1 +
+         1 file changed, 1 insertion(+)
+        ");
+    }
+
+    {
+        let (stdout, _stderr) = git.run(&["status", "--porcelain=2"])?;
+        insta::assert_snapshot!(stdout, @"");
+    }
+
+    Ok(())
+}
+
+#[test]
 fn test_record_with_new_untracked_files() -> eyre::Result<()> {
     //
     // This test mostly mimics the corresponding test for `amend`. Changes here

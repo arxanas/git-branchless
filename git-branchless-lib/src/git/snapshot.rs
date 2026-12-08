@@ -390,9 +390,23 @@ branchless: automated working copy snapshot
     ) -> eyre::Result<NonZeroOid> {
         let mut updated_entries = HashMap::new();
         for StatusEntry {
-            path, index_status, ..
+            path,
+            index_status,
+            working_copy_status,
+            ..
         } in status_entries
         {
+            // A file added with `git add --intent-to-add` has an empty entry
+            // in stage 0, but it is logically an unstaged change. Git reports
+            // it as unmodified in the index and added in the working copy.
+            // Skip it so that it doesn't count as a staged change.
+            if matches!(stage, Stage::Stage0)
+                && *index_status == FileStatus::Unmodified
+                && *working_copy_status == FileStatus::Added
+            {
+                continue;
+            }
+
             let index_entry = index.get_entry_in_stage(path, stage);
 
             let entry = match index_entry {
