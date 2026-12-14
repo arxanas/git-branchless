@@ -741,3 +741,410 @@ fn test_reword_message_wrapping() -> eyre::Result<()> {
 
     Ok(())
 }
+
+/// Make `git reword` use an "editor" which replaces the line `from` with `to`.
+#[cfg(unix)]
+fn replace_line_editor(
+    git: &lib::testing::Git,
+    from: &str,
+    to: &str,
+) -> eyre::Result<GitRunOptions> {
+    let script_path = git.repo_path.join(".git").join("reword-editor.sh");
+    std::fs::write(
+        &script_path,
+        format!("#!/bin/sh\nsed 's/^{from}$/{to}/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"),
+    )?;
+    Ok(GitRunOptions {
+        env: [(
+            "GIT_EDITOR".to_string(),
+            format!("sh '{}'", script_path.display()),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reword_only_rewrites_changed_commits() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.commit_file("test2", 2)?;
+    git.run(&["branch", "middle"])?;
+    git.commit_file("test3", 3)?;
+    git.commit_file("test4", 4)?;
+
+    {
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        o 62fc20d create test1.txt
+        |
+        o 96d1c37 (middle) create test2.txt
+        |
+        o 70deb1e create test3.txt
+        |
+        @ 355e173 create test4.txt
+        ");
+    }
+
+    {
+        let options = replace_line_editor(&git, "create test3.txt", "new message")?;
+        let (stdout, _stderr) = git.branchless_with_options("reword", &[], &options)?;
+        insta::assert_snapshot!(stdout, @"
+        Attempting rebase in-memory...
+        [1/2] Committed as: a8ca7b2 new message
+        [2/2] Committed as: 25fa4bf create test4.txt
+        branchless: processing 2 rewritten commits
+        branchless: running command: <git-executable> checkout 25fa4bf388ca061d40b65d37d0096b6e667b6158 --
+        In-memory rebase succeeded.
+        Reworded commit 70deb1e as a8ca7b2 new message
+        ");
+    }
+
+    {
+        // The commits below the reworded one, and the branch pointing to one
+        // of them, were left alone.
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        o 62fc20d create test1.txt
+        |
+        o 96d1c37 (middle) create test2.txt
+        |
+        o a8ca7b2 new message
+        |
+        @ 25fa4bf create test4.txt
+        ");
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reword_keeps_unchanged_descendants_as_is() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.run(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fix parser",
+        "-m",
+        "#123 was the cause",
+    ])?;
+    git.commit_file("test2", 2)?;
+
+    {
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        o 62fc20d create test1.txt
+        |
+        o 42b1893 fix parser
+        |
+        @ 589cc2d create test2.txt
+        ");
+    }
+
+    {
+        let options = replace_line_editor(&git, "create test1.txt", "new message")?;
+        let (stdout, _stderr) = git.branchless_with_options("reword", &[], &options)?;
+        insta::assert_snapshot!(stdout, @"
+        Attempting rebase in-memory...
+        [1/3] Committed as: a912344 new message
+        [2/3] Committed as: a694097 fix parser
+        [3/3] Committed as: 7103c60 create test2.txt
+        branchless: processing 3 rewritten commits
+        branchless: running command: <git-executable> checkout 7103c60430170d9a426c908d223ca8cc232f782c --
+        In-memory rebase succeeded.
+        Reworded commit 62fc20d as a912344 new message
+        ");
+    }
+
+    {
+        // The empty commit wasn't dropped, and the line of its message which
+        // starts with the comment character wasn't removed.
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        o a912344 new message
+        |
+        o a694097 fix parser
+        |
+        @ 7103c60 create test2.txt
+        ");
+        let (stdout, _stderr) = git.run(&["log", "-n", "1", "--format=%B", "HEAD^"])?;
+        insta::assert_snapshot!(stdout, @"
+        fix parser
+
+        #123 was the cause
+        ");
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reword_keeps_unchanged_commits_without_preserving_timestamps() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    git.init_repo()?;
+    git.run(&["config", "branchless.restack.preserveTimestamps", "false"])?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.commit_file("test2", 2)?;
+    git.run(&["branch", "middle"])?;
+    git.commit_file("test3", 3)?;
+
+    let (middle_before, _stderr) = git.run(&["rev-parse", "middle"])?;
+    let options = replace_line_editor(&git, "create test3.txt", "new message")?;
+    git.branchless_with_options("reword", &[], &options)?;
+
+    // Commit hashes for the rewritten commits depend on the current time, so
+    // only compare the ones that are expected to stay the same.
+    let (middle_after, _stderr) = git.run(&["rev-parse", "middle"])?;
+    let (parent_after, _stderr) = git.run(&["rev-parse", "HEAD^"])?;
+    assert_eq!(middle_before, middle_after);
+    assert_eq!(middle_before, parent_after);
+    let (stdout, _stderr) = git.run(&["log", "-n", "1", "--format=%s"])?;
+    insta::assert_snapshot!(stdout, @"new message");
+
+    Ok(())
+}
+
+#[test]
+fn test_reword_same_message_on_cli_does_nothing() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+
+    let (stdout, _stderr) = git.branchless("reword", &["-m", "create test1.txt"])?;
+    insta::assert_snapshot!(stdout, @"No commit messages changed; nothing to do.");
+
+    let stdout = git.smartlog()?;
+    insta::assert_snapshot!(stdout, @"
+    O f777ecc (master) create initial.txt
+    |
+    @ 62fc20d create test1.txt
+    ");
+
+    Ok(())
+}
+
+#[test]
+fn test_reword_keeps_empty_descendant_commits() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.run(&["commit", "--allow-empty", "-m", "empty commit"])?;
+
+    let (stdout, _stderr) = git.branchless("reword", &["HEAD^", "-m", "new message"])?;
+    insta::assert_snapshot!(stdout, @"
+    Attempting rebase in-memory...
+    [1/2] Committed as: a912344 new message
+    [2/2] Committed as: c04a3f3 empty commit
+    branchless: processing 2 rewritten commits
+    branchless: running command: <git-executable> checkout c04a3f34076175980e5c31153300a42f090ad990 --
+    In-memory rebase succeeded.
+    Reworded commit 62fc20d as a912344 new message
+    ");
+
+    let stdout = git.smartlog()?;
+    insta::assert_snapshot!(stdout, @"
+    O f777ecc (master) create initial.txt
+    |
+    o a912344 new message
+    |
+    @ c04a3f3 empty commit
+    ");
+
+    Ok(())
+}
+
+#[test]
+fn test_reword_parent_of_merge_commit() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_reference_transactions()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.commit_file("test1", 1)?;
+    git.detach_head()?;
+    let test2_oid = git.commit_file("test2", 2)?;
+    git.run(&["checkout", "HEAD^"])?;
+    git.commit_file("test3", 3)?;
+    git.run(&["merge", &test2_oid.to_string()])?;
+
+    let (stdout, _stderr) =
+        git.branchless("reword", &[&test2_oid.to_string(), "-m", "new message"])?;
+    insta::assert_snapshot!(stdout, @"
+    Attempting rebase in-memory...
+    [1/2] Committed as: 5a001c6 new message
+    [2/2] Committed as: f481b11 Merge commit '96d1c37a3d4363611c49f7e52186e189a04c531f' into HEAD
+    branchless: processing 2 rewritten commits
+    branchless: running command: <git-executable> checkout f481b115020fec69764204f891d4902c64e7e7e8 --
+    In-memory rebase succeeded.
+    Reworded commit 96d1c37 as 5a001c6 new message
+    ");
+
+    let stdout = git.smartlog()?;
+    insta::assert_snapshot!(stdout, @r"
+    :
+    O 62fc20d (master) create test1.txt
+    |\
+    | o 5a001c6 new message
+    | & (merge) f481b11 Merge commit '96d1c37a3d4363611c49f7e52186e189a04c531f' into HEAD
+    |
+    o 4838e49 create test3.txt
+    |
+    | & (merge) 5a001c6 new message
+    |/
+    @ f481b11 Merge commit '96d1c37a3d4363611c49f7e52186e189a04c531f' into HEAD
+    ");
+
+    let (stdout, _stderr) = git.run(&["diff", "master"])?;
+    insta::assert_snapshot!(stdout, @"
+    diff --git a/test2.txt b/test2.txt
+    new file mode 100644
+    index 0000000..4e512d2
+    --- /dev/null
+    +++ b/test2.txt
+    @@ -0,0 +1 @@
+    +test2 contents
+    diff --git a/test3.txt b/test3.txt
+    new file mode 100644
+    index 0000000..a474f4e
+    --- /dev/null
+    +++ b/test3.txt
+    @@ -0,0 +1 @@
+    +test3 contents
+    ");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reword_skips_hidden_commits_whose_parents_stay() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    let test1_oid = git.commit_file("test1", 1)?;
+    let test2_oid = git.commit_file("test2", 2)?;
+    let test3_oid = git.commit_file("test3", 3)?;
+    git.run(&["checkout", &test1_oid.to_string()])?;
+    git.branchless("hide", &["-r", &test2_oid.to_string()])?;
+
+    // `test3` is requested but its parent `test2` isn't, so `test3` stays put
+    // when only `test1` is changed.
+    let options = replace_line_editor(&git, "create test1.txt", "new message")?;
+    let (stdout, _stderr) = git.branchless_with_options(
+        "reword",
+        &["--hidden", &format!("{test1_oid} + {test3_oid}")],
+        &options,
+    )?;
+    insta::assert_snapshot!(stdout, @"
+    Attempting rebase in-memory...
+    [1/1] Committed as: a912344 new message
+    branchless: processing 1 rewritten commit
+    branchless: running command: <git-executable> checkout a9123442e41e98219b4a376e8804edc08c27a23b --
+    In-memory rebase succeeded.
+    Reworded commit 62fc20d as a912344 new message
+    ");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reword_keeps_head_on_unchanged_branch() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.run(&["branch", "feature"])?;
+    git.commit_file("test2", 2)?;
+    git.commit_file("test3", 3)?;
+    git.run(&["checkout", "feature"])?;
+
+    {
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        @ 62fc20d (> feature) create test1.txt
+        |
+        o 96d1c37 create test2.txt
+        |
+        o 70deb1e create test3.txt
+        ");
+    }
+
+    {
+        let options = replace_line_editor(&git, "create test3.txt", "new message")?;
+        let (stdout, _stderr) = git.branchless_with_options("reword", &[], &options)?;
+        insta::assert_snapshot!(stdout, @"
+        Attempting rebase in-memory...
+        [1/1] Committed as: a8ca7b2 new message
+        branchless: processing 1 rewritten commit
+        branchless: running command: <git-executable> checkout feature --
+        In-memory rebase succeeded.
+        Reworded commit 70deb1e as a8ca7b2 new message
+        ");
+    }
+
+    {
+        // `HEAD` is still on `feature`, which wasn't moved.
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @"
+        O f777ecc (master) create initial.txt
+        |
+        @ 62fc20d (> feature) create test1.txt
+        |
+        o 96d1c37 create test2.txt
+        |
+        o a8ca7b2 new message
+        ");
+    }
+
+    Ok(())
+}
