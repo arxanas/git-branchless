@@ -157,7 +157,7 @@ fn test_sync_pull() -> eyre::Result<()> {
         let (stdout, _stderr) = cloned_repo.branchless("sync", &["-p"])?;
         let stdout: String = remove_nondeterministic_lines(stdout);
         insta::assert_snapshot!(stdout, @"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Fast-forwarding branch master to f81d55c create test5.txt
         Attempting rebase in-memory...
         [1/1] Committed as: 2831fb5 create test6.txt
@@ -182,7 +182,7 @@ fn test_sync_pull() -> eyre::Result<()> {
         let (stdout, _stderr) = cloned_repo.branchless("sync", &["-p"])?;
         let stdout: String = remove_nondeterministic_lines(stdout);
         insta::assert_snapshot!(stdout, @"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Not updating branch master at f81d55c create test5.txt
         Not moving up-to-date stack at 2831fb5 create test6.txt
         ");
@@ -509,7 +509,7 @@ fn test_sync_divergent_main_branch() -> eyre::Result<()> {
         let (stdout, _stderr) = cloned_repo.branchless("sync", &["-p"])?;
         let stdout = remove_nondeterministic_lines(stdout);
         insta::assert_snapshot!(stdout, @r#"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Syncing branch master
         Attempting rebase in-memory...
         [1/1] Committed as: f81d55c create test5.txt
@@ -583,7 +583,7 @@ fn test_sync_no_delete_main_branch() -> eyre::Result<()> {
         Successfully rebased and updated detached HEAD.
         ");
         insta::assert_snapshot!(stdout, @"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Syncing branch master
         branchless: running command: <git-executable> diff --quiet
         Calling Git for on-disk rebase...
@@ -681,7 +681,7 @@ fn test_sync_checked_out_main_branch() -> eyre::Result<()> {
         let (stdout, _stderr) = cloned_repo.branchless("sync", &["--pull"])?;
         let stdout: String = remove_nondeterministic_lines(stdout);
         insta::assert_snapshot!(stdout, @"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Fast-forwarding branch master to 96d1c37 create test2.txt
         branchless: running command: <git-executable> rebase 96d1c37a3d4363611c49f7e52186e189a04c531f
         ");
@@ -736,11 +736,235 @@ fn test_sync_checked_out_main_with_dirty_working_copy() -> eyre::Result<()> {
         error: Please commit or stash them.
         ");
         insta::assert_snapshot!(stdout, @"
-        branchless: running command: <git-executable> fetch --all
+        branchless: running command: <git-executable> fetch origin +refs/heads/master:refs/remotes/origin/master
         Not updating branch master at 62fc20d create test1.txt
         branchless: running command: <git-executable> rebase 62fc20d2a290daea0d52bdc2ed2ad4be6491010e
         ");
     }
+
+    Ok(())
+}
+
+#[test]
+fn test_sync_pull_fetches_only_main_branch() -> eyre::Result<()> {
+    let GitWrapperWithRemoteRepo {
+        temp_dir: _guard,
+        original_repo,
+        cloned_repo,
+    } = make_git_with_remote_repo()?;
+    if !original_repo.supports_reference_transactions()? {
+        return Ok(());
+    }
+
+    original_repo.init_repo()?;
+    original_repo.commit_file("test1", 1)?;
+    original_repo.run(&["checkout", "-b", "other-branch"])?;
+    original_repo.commit_file("other1", 2)?;
+    original_repo.run(&["checkout", "master"])?;
+
+    original_repo.clone_repo_into(&cloned_repo, &["--branch", "master"])?;
+    cloned_repo.init_repo_with_options(&GitInitOptions {
+        make_initial_commit: false,
+        ..Default::default()
+    })?;
+
+    original_repo.run(&["checkout", "other-branch"])?;
+    original_repo.commit_file("other2", 3)?;
+    original_repo.run(&["checkout", "master"])?;
+    original_repo.commit_file("test2", 4)?;
+
+    {
+        let (remote_refs, _stderr) = cloned_repo.run(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(subject)",
+            "refs/remotes",
+        ])?;
+        insta::assert_snapshot!(remote_refs, @r#"
+        origin/HEAD create test1.txt
+        origin/master create test1.txt
+        origin/other-branch create other1.txt
+        "#);
+    }
+
+    {
+        cloned_repo.branchless("sync", &["--pull"])?;
+        let (remote_refs, _stderr) = cloned_repo.run(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(subject)",
+            "refs/remotes",
+        ])?;
+        insta::assert_snapshot!(remote_refs, @r#"
+        origin/HEAD create test2.txt
+        origin/master create test2.txt
+        origin/other-branch create other1.txt
+        "#);
+    }
+
+    {
+        cloned_repo.branchless("sync", &["--pull", "--fetch-all"])?;
+        let (remote_refs, _stderr) = cloned_repo.run(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(subject)",
+            "refs/remotes",
+        ])?;
+        insta::assert_snapshot!(remote_refs, @r#"
+        origin/HEAD create test2.txt
+        origin/master create test2.txt
+        origin/other-branch create other2.txt
+        "#);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn test_sync_pull_differently_named_upstream() -> eyre::Result<()> {
+    let GitWrapperWithRemoteRepo {
+        temp_dir: _guard,
+        original_repo,
+        cloned_repo,
+    } = make_git_with_remote_repo()?;
+    if !original_repo.supports_reference_transactions()? {
+        return Ok(());
+    }
+
+    original_repo.init_repo()?;
+    original_repo.commit_file("test1", 1)?;
+    original_repo.run(&["checkout", "-b", "trunk"])?;
+    original_repo.run(&["checkout", "master"])?;
+
+    original_repo.clone_repo_into(&cloned_repo, &["--branch", "master"])?;
+    cloned_repo.init_repo_with_options(&GitInitOptions {
+        make_initial_commit: false,
+        ..Default::default()
+    })?;
+    cloned_repo.run(&["branch", "--set-upstream-to=origin/trunk", "master"])?;
+
+    original_repo.run(&["checkout", "trunk"])?;
+    original_repo.commit_file("test2", 2)?;
+    original_repo.run(&["checkout", "master"])?;
+    original_repo.commit_file("test3", 3)?;
+
+    cloned_repo.branchless("sync", &["--pull"])?;
+    let stdout = cloned_repo.smartlog()?;
+    insta::assert_snapshot!(stdout, @r#"
+    :
+    @ 96d1c37 (> master) create test2.txt
+    "#);
+    let (remote_refs, _stderr) = cloned_repo.run(&[
+        "for-each-ref",
+        "--format=%(refname:short) %(subject)",
+        "refs/remotes",
+    ])?;
+    insta::assert_snapshot!(remote_refs, @r#"
+    origin/HEAD create test1.txt
+    origin/master create test1.txt
+    origin/trunk create test2.txt
+    "#);
+
+    Ok(())
+}
+
+#[test]
+fn test_sync_pull_force_pushed_upstream() -> eyre::Result<()> {
+    let GitWrapperWithRemoteRepo {
+        temp_dir: _guard,
+        original_repo,
+        cloned_repo,
+    } = make_git_with_remote_repo()?;
+    if !original_repo.supports_reference_transactions()? {
+        return Ok(());
+    }
+
+    original_repo.init_repo()?;
+    original_repo.commit_file("test1", 1)?;
+    original_repo.commit_file("test2", 2)?;
+
+    original_repo.clone_repo_into(&cloned_repo, &["--branch", "master"])?;
+    cloned_repo.init_repo_with_options(&GitInitOptions {
+        make_initial_commit: false,
+        ..Default::default()
+    })?;
+
+    original_repo.run(&["reset", "--hard", "HEAD^"])?;
+    original_repo.commit_file("test3", 3)?;
+
+    {
+        let (remote_refs, _stderr) = cloned_repo.run(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(subject)",
+            "refs/remotes",
+        ])?;
+        insta::assert_snapshot!(remote_refs, @r#"
+        origin/HEAD create test2.txt
+        origin/master create test2.txt
+        "#);
+    }
+
+    {
+        cloned_repo.branchless("sync", &["--pull"])?;
+        let (remote_refs, _stderr) = cloned_repo.run(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(subject)",
+            "refs/remotes",
+        ])?;
+        insta::assert_snapshot!(remote_refs, @r#"
+        origin/HEAD create test3.txt
+        origin/master create test3.txt
+        "#);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn test_sync_pull_local_upstream() -> eyre::Result<()> {
+    let git = make_git()?;
+    if !git.supports_reference_transactions()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.run(&["checkout", "-b", "upstream-main"])?;
+    git.commit_file("test1", 1)?;
+    git.run(&["checkout", "master"])?;
+    git.run(&["branch", "--set-upstream-to=upstream-main", "master"])?;
+
+    {
+        let stdout = git.smartlog()?;
+        insta::assert_snapshot!(stdout, @r#"
+        @ f777ecc (> master) create initial.txt
+        |
+        o 62fc20d (upstream-main) create test1.txt
+        "#);
+    }
+
+    let (stdout, _stderr) = git.branchless("sync", &["--pull"])?;
+    let stdout = remove_nondeterministic_lines(stdout);
+    insta::assert_snapshot!(stdout, @r#"
+    Fast-forwarding branch master to 62fc20d create test1.txt
+    branchless: running command: <git-executable> rebase 62fc20d2a290daea0d52bdc2ed2ad4be6491010e
+    "#);
+    let stdout = git.smartlog()?;
+    insta::assert_snapshot!(stdout, @r#"
+    :
+    @ 62fc20d (> master, upstream-main) create test1.txt
+    "#);
+
+    Ok(())
+}
+
+#[test]
+fn test_sync_pull_no_upstream() -> eyre::Result<()> {
+    let git = make_git()?;
+    if !git.supports_reference_transactions()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.commit_file("test1", 1)?;
+
+    let (stdout, _stderr) = git.branchless("sync", &["--pull"])?;
+    let stdout = remove_nondeterministic_lines(stdout);
+    insta::assert_snapshot!(stdout, @"branch master does not track an upstream branch, so not pulling.");
 
     Ok(())
 }

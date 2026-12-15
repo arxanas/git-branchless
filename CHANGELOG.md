@@ -11,7 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `git sync` now accepts `--fetch-all` (used with `--pull`) to fetch all branches from all remotes when pulling.
+
 ### Changed
+
+- `git sync --pull` now fetches only the main branch's upstream instead of running `git fetch --all`, and skips fetching entirely if no upstream is configured.
 
 ### Fixed
 

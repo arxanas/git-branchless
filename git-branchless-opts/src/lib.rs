@@ -732,8 +732,8 @@ pub enum Command {
 
     /// Move any local commit stacks on top of the main branch.
     Sync {
-        /// Run `git fetch` to update remote references before carrying out the
-        /// sync.
+        /// Run `git fetch` to update the main branch's remote tracking branch
+        /// before carrying out the sync.
         #[clap(
             action,
             short = 'p',
@@ -742,6 +742,11 @@ pub enum Command {
             visible_alias = "--update"
         )]
         pull: bool,
+
+        /// Fetch all branches from all remotes (`git fetch --all`) instead of
+        /// only the main branch when pulling.
+        #[clap(action, long = "fetch-all", requires = "pull")]
+        fetch_all: bool,
 
         /// Options for moving commits.
         #[clap(flatten)]

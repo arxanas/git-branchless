@@ -50,6 +50,7 @@ pub fn sync(
     effects: &Effects,
     git_run_info: &GitRunInfo,
     pull: bool,
+    fetch_all: bool,
     move_options: &MoveOptions,
     revsets: Vec<Revset>,
     resolve_revset_options: &ResolveRevsetOptions,
@@ -65,7 +66,14 @@ pub fn sync(
     check_revset_syntax(&repo, &revsets)?;
 
     if pull {
-        try_exit_code!(git_run_info.run(effects, Some(event_tx_id), &["fetch", "--all"])?);
+        if fetch_all {
+            try_exit_code!(git_run_info.run(effects, Some(event_tx_id), &["fetch", "--all"])?);
+        } else if let Some((remote_name, refspec)) =
+            repo.get_main_branch()?.get_upstream_fetch_args()?
+        {
+            let fetch_args = ["fetch", remote_name.as_str(), refspec.as_str()];
+            try_exit_code!(git_run_info.run(effects, Some(event_tx_id), &fetch_args)?);
+        }
     }
 
     let MoveOptions {
