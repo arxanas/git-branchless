@@ -343,6 +343,72 @@ fn test_main_branch_not_found_error_message() -> eyre::Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn test_main_branch_not_found_without_init_error_message() -> eyre::Result<()> {
+    use lib::testing::trim_lines;
+
+    let git = make_git()?;
+
+    git.init_repo_with_options(&GitInitOptions {
+        run_branchless_init: false,
+        ..Default::default()
+    })?;
+    git.run(&["branch", "-m", "master", "bespoke"])?;
+
+    let (stdout, stderr) = git.branchless_with_options(
+        "smartlog",
+        &[],
+        &GitRunOptions {
+            // Exit code 101 indicates a panic.
+            expected_exit_code: 101,
+
+            ..Default::default()
+        },
+    )?;
+
+    let location_trace_re = Regex::new(r"[^ ]+\.rs:[0-9]+")?;
+    let stderr = trim_lines(stderr);
+    let stderr = console::strip_ansi_codes(&stderr);
+    let stderr = location_trace_re.replace_all(&stderr, "some/file/path.rs:123");
+    insta::assert_snapshot!(stderr, @r#"
+    The application panicked (crashed).
+    Message:  A fatal error occurred:
+       0: Could not find repository main branch
+
+    Location:
+       some/file/path.rs:123
+
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ SPANTRACE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+       0: branchless::core::eventlog::from_event_log_db with effects=<Output fancy=false> repo=<Git repository at: "<repo-path>/.git/"> event_log_db=<EventLogDb path=Some("<repo-path>/.git/branchless/db.sqlite3")>
+          at some/file/path.rs:123
+       1: git_branchless_smartlog::smartlog with effects=<Output fancy=false> git_run_info=<GitRunInfo path_to_git="<git-executable>" working_directory="<repo-path>" env=not shown> options=SmartlogOptions { event_id: None, revset: None, resolve_revset_options: ResolveRevsetOptions { show_hidden_commits: false }, reverse: false, exact: false, worktrees: false }
+          at some/file/path.rs:123
+       2: git_branchless_smartlog::command_main with ctx=CommandContext { effects: <Output fancy=false>, git_run_info: <GitRunInfo path_to_git="<git-executable>" working_directory="<repo-path>" env=not shown> } args=SmartlogArgs { event_id: None, revset: None, reverse: false, exact: false, worktrees: false, resolve_revset_options: ResolveRevsetOptions { show_hidden_commits: false } }
+          at some/file/path.rs:123
+
+    Suggestion:
+    The main branch "master" could not be found in your repository
+    at path: "<repo-path>/.git/".
+    These branches exist: ["ReferenceName(\"refs/heads/bespoke\")"]
+    It looks like git-branchless hasn't been initialized in this repository.
+    To initialize it, run:
+
+        git branchless init
+
+    Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+    Run with RUST_BACKTRACE=full to include source snippets.
+    Location: some/file/path.rs:123
+
+    Backtrace omitted. Run with RUST_BACKTRACE=1 environment variable to display it.
+    Run with RUST_BACKTRACE=full to include source snippets.
+    "#);
+    insta::assert_snapshot!(stdout, @"");
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn test_init_uninstall() -> eyre::Result<()> {
     let git = make_git()?;
 

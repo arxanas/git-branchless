@@ -10,7 +10,7 @@ use crate::git::{
     Branch, BranchType, CategorizedReferenceName, ConfigRead, NonZeroOid, ReferenceName, Repo,
 };
 
-use super::config::get_main_branch_name;
+use super::config::{get_main_branch_name, get_main_branch_name_setting};
 
 /// A snapshot of all the positions of references we care about in the repository.
 #[derive(Debug)]
@@ -52,17 +52,25 @@ impl RepoExt for Repo {
         match self.find_branch(&main_branch_name, BranchType::Local)? {
             Some(branch) => Ok(branch),
             None => {
+                let advice = if get_main_branch_name_setting(self)?.is_some() {
+                    r"Either create it, or update the main branch setting by running:
+
+    git branchless init --main-branch <branch>
+
+Note that remote main branches are no longer supported as of v0.6.0. See
+https://github.com/arxanas/git-branchless/discussions/595 for more details."
+                } else {
+                    r"It looks like git-branchless hasn't been initialized in this repository.
+To initialize it, run:
+
+    git branchless init"
+                };
                 let suggestion = format!(
                     r"
 The main branch {:?} could not be found in your repository
 at path: {:?}.
 These branches exist: {:?}
-Either create it, or update the main branch setting by running:
-
-    git branchless init --main-branch <branch>
-
-Note that remote main branches are no longer supported as of v0.6.0. See
-https://github.com/arxanas/git-branchless/discussions/595 for more details.",
+{advice}",
                     get_main_branch_name(self)?,
                     self.get_path(),
                     self.get_all_local_branches()?

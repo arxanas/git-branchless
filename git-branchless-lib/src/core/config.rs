@@ -70,13 +70,7 @@ pub fn get_main_worktree_hooks_dir(
 /// - finally, default to "master"
 #[instrument]
 pub fn get_main_branch_name(repo: &Repo) -> eyre::Result<String> {
-    let config = repo.get_readonly_config()?;
-
-    if let Some(branch_name) = config.get("branchless.core.mainBranch")? {
-        return Ok(branch_name);
-    }
-
-    if let Some(branch_name) = config.get("branchless.mainBranch")? {
+    if let Some(branch_name) = get_main_branch_name_setting(repo)? {
         return Ok(branch_name);
     }
 
@@ -85,6 +79,24 @@ pub fn get_main_branch_name(repo: &Repo) -> eyre::Result<String> {
     }
 
     Ok("master".to_string())
+}
+
+/// Get the main branch name explicitly set in the config, if any. This is set
+/// by `git branchless init`, so `None` usually means that git-branchless hasn't
+/// been initialized in this repository.
+///
+/// The following config values are resolved, in order:
+/// - branchless.core.mainBranch
+/// - (deprecated) branchless.mainBranch
+#[instrument]
+pub fn get_main_branch_name_setting(repo: &Repo) -> eyre::Result<Option<String>> {
+    let config = repo.get_readonly_config()?;
+
+    if let Some(branch_name) = config.get("branchless.core.mainBranch")? {
+        return Ok(Some(branch_name));
+    }
+
+    config.get("branchless.mainBranch")
 }
 
 /// If `true`, switch to the branch associated with a target commit instead of
