@@ -225,6 +225,7 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
 
         Command::Sync {
             pull,
+            fetch_all,
             move_options,
             revsets,
             resolve_revset_options,
@@ -232,6 +233,7 @@ fn command_main(ctx: CommandContext, opts: Opts) -> EyreExitOr<()> {
             &effects,
             &git_run_info,
             pull,
+            fetch_all,
             &move_options,
             revsets,
             &resolve_revset_options,

@@ -291,6 +291,49 @@ impl<'repo> Branch<'repo> {
         }
     }
 
+    /// Get the `(remote_name, refspec)` arguments for fetching only this
+    /// branch's upstream, even if the local remote-tracking reference has not
+    /// been fetched yet. Returns `None` if no upstream is configured, the local
+    /// tracking reference cannot be determined, or the upstream is in the local
+    /// repository (`.`) and needs no fetch.
+    #[instrument]
+    pub fn get_upstream_fetch_args(&self) -> eyre::Result<Option<(String, String)>> {
+        let reference_name = self.get_reference_name()?;
+        let reference_name = reference_name.as_str();
+        let lookup =
+            |res: std::result::Result<git2::Buf, git2::Error>| -> eyre::Result<Option<String>> {
+                match res {
+                    Ok(buf) => Ok(Some(String::from_utf8(buf.to_vec())?)),
+                    Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(None),
+                    Err(err) => Err(err.into()),
+                }
+            };
+        let Some(remote_name) = lookup(self.repo.inner.branch_upstream_remote(reference_name))?
+        else {
+            return Ok(None);
+        };
+        if remote_name == "." {
+            return Ok(None);
+        }
+        let Some(remote_reference_name) =
+            lookup(self.repo.inner.branch_upstream_merge(reference_name))?
+        else {
+            return Ok(None);
+        };
+        let Some(local_reference_name) =
+            lookup(self.repo.inner.branch_upstream_name(reference_name))?
+        else {
+            return Ok(None);
+        };
+        let remote_reference_name = if remote_reference_name.starts_with("refs/") {
+            remote_reference_name
+        } else {
+            format!("refs/heads/{remote_reference_name}")
+        };
+        let refspec = format!("+{remote_reference_name}:{local_reference_name}");
+        Ok(Some((remote_name, refspec)))
+    }
+
     /// If this branch tracks a remote ("upstream") branch, return the OID of the commit which that
     /// branch points to.
     #[instrument]
