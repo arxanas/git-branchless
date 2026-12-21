@@ -1,4 +1,24 @@
-use lib::testing::{GitRunOptions, extract_hint_command, make_git};
+use lib::testing::{GitInitOptions, GitRunOptions, extract_hint_command, make_git};
+
+#[test]
+fn test_smartlog_no_commits() -> eyre::Result<()> {
+    let git = make_git()?;
+    git.init_repo_with_options(&GitInitOptions {
+        make_initial_commit: false,
+        run_branchless_init: false,
+    })?;
+    git.branchless("init", &["--main-branch", "master"])?;
+
+    let (stdout, stderr) = git.branchless("smartlog", &[])?;
+    insta::assert_snapshot!(stdout, @"No commits yet.");
+    insta::assert_snapshot!(stderr, @"");
+
+    git.commit_file("test1", 1)?;
+    let stdout = git.smartlog()?;
+    insta::assert_snapshot!(stdout, @"@ 6118a39 (> master) create test1.txt");
+
+    Ok(())
+}
 
 #[test]
 fn test_init_smartlog() -> eyre::Result<()> {
