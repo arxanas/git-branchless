@@ -778,6 +778,11 @@ pub fn smartlog(
 
     let repo = Repo::from_dir(&git_run_info.working_directory)?;
     let head_info = repo.get_head_info()?;
+    if head_info.oid.is_none() && repo.get_all_local_branches()?.is_empty() {
+        // The repository has no commits yet, so the main branch doesn't exist.
+        writeln!(effects.get_output_stream(), "No commits yet.")?;
+        return Ok(Ok(()));
+    }
     let conn = repo.get_db_conn()?;
     let event_log_db = EventLogDb::new(&conn)?;
     let event_replayer = EventReplayer::from_event_log_db(effects, &repo, &event_log_db)?;
