@@ -175,7 +175,9 @@ fn advance(
                     } => descendant_branches()?,
                 };
 
-                sorted_commit_set(repo, dag, &children)?
+                let mut commits = sorted_commit_set(repo, dag, &children)?;
+                commits.sort_by_key(|commit| (commit.get_time(), commit.get_oid()));
+                commits
             }
 
             Command::Prev => {
@@ -222,7 +224,9 @@ fn advance(
                     } => ancestor_branches()?,
                 };
 
-                sorted_commit_set(repo, dag, &parents)?
+                let mut commits = sorted_commit_set(repo, dag, &parents)?;
+                commits.sort_by_key(|commit| (commit.get_time(), commit.get_oid()));
+                commits
             }
         };
 

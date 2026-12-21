@@ -1,14 +1,12 @@
 //! Wrapper around the Eden SCM directed acyclic graph implementation, which
 //! allows for efficient graph queries.
 
-use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::fmt::Debug;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use eden_dag::ops::{DagPersistent, Parents};
+use eden_dag::ops::{DagPersistent, IdConvert, Parents};
 use eden_dag::set::hints::Hints;
 use eden_dag::{DagAlgorithm, Group, VertexListWithOptions, VertexOptions};
 use eyre::Context;
@@ -19,7 +17,7 @@ use tracing::{instrument, trace, warn};
 
 use crate::core::effects::{Effects, OperationType};
 use crate::core::eventlog::{CommitActivityStatus, EventCursor, EventReplayer};
-use crate::git::{Commit, MaybeZeroOid, NonZeroOid, Repo, Time};
+use crate::git::{Commit, MaybeZeroOid, NonZeroOid, Repo};
 
 use super::repo_ext::RepoReferencesSnapshot;
 
@@ -727,73 +725,78 @@ impl std::fmt::Debug for Dag {
     }
 }
 
-/// Sort the given set of commits topologically.
+/// Sort the given set of commits topologically (ancestors before descendants).
 ///
-/// In the case of two commits being unorderable, sort them using a
-/// deterministic tie-breaking function. Commits which have been garbage
+/// Uses [`Dag::sort`] so the ordering is total and deterministic even when
+/// commit timestamps disagree with ancestry. Commits which have been garbage
 /// collected and are no longer available in the repository are omitted.
-///
-/// FIXME: this function does not use a total ordering for the sort, which could
-/// mean that it produces incorrect results. Suppose that we have a graph with
-/// parentage relationships A < B, B < C, A < D. Since D is not directly
-/// comparable with B or C, it's possible that we calculate D < B and D > C,
-/// which violates transitivity (D < B and B < C implies that D < C).
-///
-/// We only use this function to produce deterministic output, so in practice,
-/// it doesn't seem to have a serious impact.
+/// Commits that are not yet present in the DAG are appended after known
+/// commits, ordered deterministically by `(commit_time, oid)`.
 pub fn sorted_commit_set<'repo>(
     repo: &'repo Repo,
     dag: &Dag,
     commit_set: &CommitSet,
 ) -> eyre::Result<Vec<Commit<'repo>>> {
-    let commit_oids = dag.commit_set_to_vec(commit_set)?;
-    let mut commits: Vec<Commit> = {
-        let mut commits = Vec::new();
-        for commit_oid in commit_oids {
-            if let Some(commit) = repo.find_commit(commit_oid)? {
-                commits.push(commit)
-            }
+    let commit_oids = match dag.sort(commit_set) {
+        Ok(commit_oids) => commit_oids,
+        Err(err)
+            if matches!(
+                err.downcast_ref::<eden_dag::Error>(),
+                Some(eden_dag::Error::VertexNotFound(_))
+            ) =>
+        {
+            warn!(
+                ?err,
+                "Commit set contains vertex missing from DAG; sorting known and unknown commits separately"
+            );
+            return sorted_commit_set_with_missing_vertices(repo, dag, commit_set);
         }
-        commits
+        Err(err) => return Err(err),
     };
 
-    let commit_times: HashMap<NonZeroOid, Time> = commits
-        .iter()
-        .map(|commit| (commit.get_oid(), commit.get_time()))
-        .collect();
-
-    commits.sort_by(|lhs, rhs| {
-        let lhs_vertex = CommitVertex::from(lhs.get_oid());
-        let rhs_vertex = CommitVertex::from(rhs.get_oid());
-        if dag
-            .query_is_ancestor(lhs.get_oid(), rhs.get_oid())
-            .unwrap_or_else(|_| {
-                warn!(
-                    ?lhs_vertex,
-                    ?rhs_vertex,
-                    "Could not calculate `is_ancestor`"
-                );
-                false
-            })
-        {
-            return Ordering::Less;
-        } else if dag
-            .query_is_ancestor(rhs.get_oid(), lhs.get_oid())
-            .unwrap_or_else(|_| {
-                warn!(
-                    ?lhs_vertex,
-                    ?rhs_vertex,
-                    "Could not calculate `is_ancestor`"
-                );
-                false
-            })
-        {
-            return Ordering::Greater;
+    let mut commits = Vec::with_capacity(commit_oids.len());
+    for commit_oid in commit_oids {
+        if let Some(commit) = repo.find_commit(commit_oid)? {
+            commits.push(commit);
         }
+    }
 
-        (&commit_times[&lhs.get_oid()], lhs.get_oid())
-            .cmp(&(&commit_times[&rhs.get_oid()], rhs.get_oid()))
-    });
+    Ok(commits)
+}
 
+fn sorted_commit_set_with_missing_vertices<'repo>(
+    repo: &'repo Repo,
+    dag: &Dag,
+    commit_set: &CommitSet,
+) -> eyre::Result<Vec<Commit<'repo>>> {
+    let commit_oids = dag.commit_set_to_vec(commit_set)?;
+    let vertices: Vec<CommitVertex> = commit_oids
+        .iter()
+        .copied()
+        .map(CommitVertex::from)
+        .collect();
+    let in_dag = dag.run_blocking(dag.inner.contains_vertex_name_locally(&vertices))?;
+
+    let mut known_oids = Vec::new();
+    let mut unknown_commits = Vec::new();
+    for (commit_oid, is_known) in commit_oids.into_iter().zip(in_dag) {
+        if is_known {
+            known_oids.push(commit_oid);
+        } else if let Some(commit) = repo.find_commit(commit_oid)? {
+            unknown_commits.push(commit);
+        }
+    }
+
+    let known_commit_set: CommitSet = known_oids.into_iter().collect();
+    let sorted_known_oids = dag.sort(&known_commit_set)?;
+    let mut commits = Vec::with_capacity(sorted_known_oids.len() + unknown_commits.len());
+    for commit_oid in sorted_known_oids {
+        if let Some(commit) = repo.find_commit(commit_oid)? {
+            commits.push(commit);
+        }
+    }
+
+    unknown_commits.sort_by_key(|commit| (commit.get_time(), commit.get_oid()));
+    commits.extend(unknown_commits);
     Ok(commits)
 }
