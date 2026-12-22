@@ -183,6 +183,13 @@ pub fn reword(
             )?;
             return Ok(Err(ExitCode(1)));
         }
+        PrepareMessagesResult::AlreadyUpToDate => {
+            writeln!(
+                effects.get_output_stream(),
+                "No commit messages changed; nothing to do."
+            )?;
+            return Ok(Ok(()));
+        }
         PrepareMessagesResult::EmptyMessage => {
             writeln!(
                 effects.get_error_stream(),
@@ -255,13 +262,54 @@ pub fn reword(
         let repo_pool = RepoResource::new_pool(&repo)?;
         let mut builder = RebasePlanBuilder::new(&dag, permissions);
 
-        for commit in commits.iter() {
-            let message = messages.get(&commit.get_oid()).unwrap();
-            // This looks funny, but just means "leave everything but the message as is"
-            let replacement_oid =
-                commit.amend_commit(None, None, None, Some(message.as_str()), None)?;
-            builder.move_subtree(commit.get_oid(), commit.get_parent_oids())?;
-            builder.replace_commit(commit.get_oid(), replacement_oid)?;
+        // Only rewrite the commits whose messages changed, along with their
+        // descendants, which have to be rewritten anyway since their parents
+        // are changing. The other commits are left alone, so they keep their
+        // hashes.
+        let changed_oids: CommitSet = messages.keys().copied().collect();
+        let visible_descendant_oids =
+            dag.filter_visible_commits(dag.query_descendants(changed_oids)?)?;
+        let mut oids_to_rewrite: HashSet<NonZeroOid> = dag
+            .commit_set_to_vec(&visible_descendant_oids)?
+            .into_iter()
+            .chain(messages.keys().copied())
+            .collect();
+        // Requested commits which aren't visible are still rewritten, but only
+        // if one of their parents is. Those parents won't be moved otherwise.
+        loop {
+            let parent_rewritten_oids: Vec<NonZeroOid> = commits
+                .iter()
+                .filter(|commit| {
+                    !oids_to_rewrite.contains(&commit.get_oid())
+                        && commit
+                            .get_parent_oids()
+                            .iter()
+                            .any(|parent_oid| oids_to_rewrite.contains(parent_oid))
+                })
+                .map(|commit| commit.get_oid())
+                .collect();
+            if parent_rewritten_oids.is_empty() {
+                break;
+            }
+            oids_to_rewrite.extend(parent_rewritten_oids);
+        }
+        let oids_to_rewrite: CommitSet = oids_to_rewrite.into_iter().collect();
+
+        for oid in dag.commit_set_to_vec(&oids_to_rewrite)? {
+            let commit = repo.find_commit_or_fail(oid)?;
+            let replacement_oid = match messages.get(&oid) {
+                // This looks funny, but just means "leave everything but the message as is"
+                Some(message) => {
+                    commit.amend_commit(None, None, None, Some(message.as_str()), None)?
+                }
+                // The message didn't change, but an ancestor's did. Replace
+                // the commit with itself so that it's moved as-is, rather than
+                // re-applied as a patch, which would drop it if it's empty and
+                // can't be done in memory if it's a merge commit.
+                None => oid,
+            };
+            builder.move_subtree(oid, commit.get_parent_oids())?;
+            builder.replace_commit(oid, replacement_oid)?;
         }
 
         match builder.build(effects, &pool, &repo_pool)? {
@@ -308,7 +356,11 @@ pub fn reword(
         ExecuteRebasePlanResult::Succeeded {
             rewritten_oids: Some(rewritten_oids),
         } => {
-            render_status_report(&repo, effects, &commits, &rewritten_oids)?;
+            let reworded_commits: Vec<Commit> = commits
+                .into_iter()
+                .filter(|commit| messages.contains_key(&commit.get_oid()))
+                .collect();
+            render_status_report(&repo, effects, &reworded_commits, &rewritten_oids)?;
             Ok(Ok(()))
         }
         ExecuteRebasePlanResult::Succeeded {
@@ -415,6 +467,10 @@ enum PrepareMessagesResult {
     /// The reworded message matches the original message.
     IdenticalMessage,
 
+    /// The messages provided on the command line already match the commits'
+    /// current messages.
+    AlreadyUpToDate,
+
     MismatchedCommits {
         duplicates: Vec<String>,
         missing: Vec<String>,
@@ -423,7 +479,8 @@ enum PrepareMessagesResult {
 
     /// The reworded message was built successfully.
     Succeeded {
-        /// The reworded messages for each commit.
+        /// The reworded messages for each commit whose message changed.
+        /// Commits whose messages are unchanged are left out.
         messages: HashMap<NonZeroOid, String>,
     },
 }
@@ -467,6 +524,10 @@ fn prepare_messages(
             .map(|commit| (commit.get_oid(), message.clone()))
             .collect();
 
+        let messages = only_changed_messages(commits, messages);
+        if messages.is_empty() {
+            return Ok(PrepareMessagesResult::AlreadyUpToDate);
+        }
         return Ok(PrepareMessagesResult::Succeeded { messages });
     };
 
@@ -483,6 +544,10 @@ fn prepare_messages(
     let discarded_message_padding = discarded_message_padding.as_str();
 
     let mut message = String::new();
+    // What each commit's section of the editor buffer originally contained,
+    // and the short hashes which identify the sections.
+    let mut original_sections = HashMap::new();
+    let mut short_oids = HashMap::new();
     for commit in commits.iter() {
         let oid = commit.get_short_oid()?;
 
@@ -513,39 +578,40 @@ fn prepare_messages(
             original_message
         };
 
-        let msg = if commits.len() == 1 {
-            format!("{msg}\n\n")
+        let section = format!("{msg}\n\n");
+        if commits.len() == 1 {
+            message.push_str(&section);
         } else {
-            format!("++ reword {oid}\n{msg}\n\n")
-        };
-        message.push_str(msg.as_str());
+            message.push_str(&format!("++ reword {oid}\n{section}"));
+        }
+        original_sections.insert(commit.get_oid(), section);
+        short_oids.insert(oid, commit.get_oid());
     }
 
-    message.push_str(
-        format!(
-            "\
-                {} Rewording: Please enter the commit {} to apply to {}.\n\
-                {} Lines starting with '{}' will be ignored, and an empty message aborts\n\
-                {} rewording.",
-            comment_char,
-            match commits.len() {
-                1 => "message",
-                _ => "messages",
-            },
-            Pluralize {
-                determiner: Some(("this", "these")),
-                amount: commits.len(),
-                unit: ("commit", "commits"),
-            },
-            comment_char,
-            comment_char,
-            comment_char,
-        )
-        .as_str(),
+    let footer = format!(
+        "\
+            {} Rewording: Please enter the commit {} to apply to {}.\n\
+            {} Lines starting with '{}' will be ignored, and an empty message aborts\n\
+            {} rewording.",
+        comment_char,
+        match commits.len() {
+            1 => "message",
+            _ => "messages",
+        },
+        Pluralize {
+            determiner: Some(("this", "these")),
+            amount: commits.len(),
+            unit: ("commit", "commits"),
+        },
+        comment_char,
+        comment_char,
+        comment_char,
     );
+    message.push_str(&footer);
 
-    let edited_message = edit_message_fn(&message)?;
-    if edited_message == message {
+    let original_message = message;
+    let edited_message = edit_message_fn(&original_message)?;
+    if edited_message == original_message {
         return Ok(PrepareMessagesResult::IdenticalMessage);
     }
 
@@ -609,9 +675,121 @@ fn prepare_messages(
         });
     }
 
-    Ok(PrepareMessagesResult::Succeeded {
-        messages: parsed_messages.messages,
-    })
+    let mut messages = parsed_messages.messages;
+    if !discard_messages {
+        // Leave out the commits whose sections the user didn't touch, rather
+        // than using their re-parsed messages: the cleanup would strip any
+        // lines which happen to start with the comment character.
+        for oid in find_untouched_commits(&original_sections, &edited_message, &footer, &short_oids)
+        {
+            messages.remove(&oid);
+        }
+    }
+
+    let messages = only_changed_messages(commits, messages);
+    if messages.is_empty() {
+        return Ok(PrepareMessagesResult::IdenticalMessage);
+    }
+    Ok(PrepareMessagesResult::Succeeded { messages })
+}
+
+/// Leave out the messages which are identical to their commit's current
+/// message, so that only the commits which are actually changing get
+/// rewritten.
+fn only_changed_messages(
+    commits: &[Commit],
+    mut messages: HashMap<NonZeroOid, String>,
+) -> HashMap<NonZeroOid, String> {
+    for commit in commits {
+        let oid = commit.get_oid();
+        if messages
+            .get(&oid)
+            .is_some_and(|message| message.as_bytes() == commit.get_message_raw().as_slice())
+        {
+            messages.remove(&oid);
+        }
+    }
+    messages
+}
+
+/// Find the commits whose sections of the bulk edit message were left as they
+/// were, by comparing the raw text (before any cleanup) of each section.
+fn find_untouched_commits(
+    original_sections: &HashMap<NonZeroOid, String>,
+    edited_message: &str,
+    footer: &str,
+    short_oids: &HashMap<String, NonZeroOid>,
+) -> HashSet<NonZeroOid> {
+    let edited_message = normalize_section(edited_message);
+    // The help text at the end isn't part of the last section, and the user
+    // may have deleted it. Only remove it if it's still on its own lines.
+    let footer = normalize_section(footer);
+    let edited_message = match edited_message.strip_suffix(footer.as_str()) {
+        Some(body) if body.is_empty() || body.ends_with('\n') => body,
+        _ => edited_message.as_str(),
+    };
+
+    let edited_sections = match original_sections.keys().collect::<Vec<_>>().as_slice() {
+        // A single commit's message isn't split into sections, unless the
+        // user added a `++ reword` line themselves.
+        [only_oid]
+            if !edited_message
+                .lines()
+                .any(|line| parse_section_header(line).is_some()) =>
+        {
+            HashMap::from([(**only_oid, Some(edited_message.to_string()))])
+        }
+        _ => split_bulk_edit_message(edited_message, short_oids),
+    };
+
+    original_sections
+        .iter()
+        .filter(|(oid, original)| match edited_sections.get(oid) {
+            Some(Some(edited)) => normalize_section(original) == normalize_section(edited),
+            Some(None) | None => false,
+        })
+        .map(|(oid, _)| *oid)
+        .collect()
+}
+
+/// Normalize line endings and trailing whitespace, which editors may change
+/// on their own, so that untouched sections compare equal.
+fn normalize_section(section: &str) -> String {
+    section.replace("\r\n", "\n").trim_ascii_end().to_string()
+}
+
+/// If the line starts a section of a bulk edit message, return the hash which
+/// it names.
+fn parse_section_header(line: &str) -> Option<&str> {
+    line.strip_prefix("++ reword").map(str::trim)
+}
+
+/// Split a bulk edit message into its raw sections, keyed by the commit named
+/// on each section's `++ reword` line. A commit which has more than one
+/// section maps to `None`.
+fn split_bulk_edit_message(
+    message: &str,
+    short_oids: &HashMap<String, NonZeroOid>,
+) -> HashMap<NonZeroOid, Option<String>> {
+    let mut raw_sections: Vec<(&str, String)> = Vec::new();
+    for line in message.split_inclusive('\n') {
+        if let Some(hash) = parse_section_header(line) {
+            raw_sections.push((hash, String::new()));
+        } else if let Some((_, section)) = raw_sections.last_mut() {
+            section.push_str(line);
+        }
+    }
+
+    let mut sections = HashMap::new();
+    for (hash, section) in raw_sections {
+        if let Some(oid) = short_oids.get(hash) {
+            sections
+                .entry(*oid)
+                .and_modify(|existing| *existing = None)
+                .or_insert(Some(section));
+        }
+    }
+    sections
 }
 
 #[must_use]
@@ -839,6 +1017,270 @@ This is a template!
             )?;
             insta::assert_debug_snapshot!(result, @"IdenticalMessage");
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_reword_only_returns_changed_messages() -> eyre::Result<()> {
+        let git = make_git()?;
+        git.init_repo()?;
+        let repo = git.get_repo()?;
+
+        let test1_oid = git.commit_file("test1", 1)?;
+        let test2_oid = git.commit_file("test2", 2)?;
+        let test3_oid = git.commit_file("test3", 3)?;
+        let commits = [
+            repo.find_commit_or_fail(test1_oid)?,
+            repo.find_commit_or_fail(test2_oid)?,
+            repo.find_commit_or_fail(test3_oid)?,
+        ];
+
+        {
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                &commits,
+                |message| Ok(message.replace("create test2.txt", "new message")),
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @r#"
+            Succeeded {
+                messages: {
+                    NonZeroOid(96d1c37a3d4363611c49f7e52186e189a04c531f): "new message\n",
+                },
+            }
+            "#);
+        }
+
+        {
+            // A section which is edited, but whose message ends up the same as
+            // the original after cleanup, is not considered changed.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                &commits,
+                |message| {
+                    Ok(message.replace("create test2.txt\n", "create test2.txt\n# a comment\n"))
+                },
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @"IdenticalMessage");
+        }
+
+        {
+            // The help text is joined onto the end of the last message, so it
+            // becomes part of that message rather than being ignored.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                &commits,
+                |message| {
+                    Ok(message.replace(
+                        "create test3.txt\n\n# Rewording:",
+                        "create test3.txt # Rewording:",
+                    ))
+                },
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @r#"
+            Succeeded {
+                messages: {
+                    NonZeroOid(70deb1e28791d8e7dd5a1f0c871a51b91282562f): "create test3.txt # Rewording: Please enter the commit messages to apply to these 3 commits.\n",
+                },
+            }
+            "#);
+        }
+
+        {
+            // Messages provided on the command line which match a commit's
+            // current message don't change that commit.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages(["create test3.txt".to_string()].to_vec()),
+                &commits,
+                |_message| eyre::bail!("the editor should not be opened"),
+                None,
+            )?;
+            let messages: BTreeMap<_, _> = match result {
+                PrepareMessagesResult::Succeeded { messages } => messages.into_iter().collect(),
+                result => eyre::bail!("Unexpected result: {result:?}"),
+            };
+            insta::assert_debug_snapshot!(messages, @r#"
+            {
+                NonZeroOid(62fc20d2a290daea0d52bdc2ed2ad4be6491010e): "create test3.txt\n",
+                NonZeroOid(96d1c37a3d4363611c49f7e52186e189a04c531f): "create test3.txt\n",
+            }
+            "#);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_reword_keeps_comment_lines_in_untouched_messages() -> eyre::Result<()> {
+        let git = make_git()?;
+        git.init_repo()?;
+        let repo = git.get_repo()?;
+
+        let test1_oid = git.commit_file("test1", 1)?;
+        git.write_file_txt("test2", "test2 contents\n")?;
+        git.run(&["add", "."])?;
+        git.run(&["commit", "-m", "fix parser", "-m", "#123 was the cause"])?;
+        let test2_oid = repo.get_head_info()?.oid.unwrap();
+        let commits = [
+            repo.find_commit_or_fail(test1_oid)?,
+            repo.find_commit_or_fail(test2_oid)?,
+        ];
+
+        let result = prepare_messages(
+            &repo,
+            InitialCommitMessages::Messages([].to_vec()),
+            &commits,
+            |message| Ok(message.replace("create test1.txt", "new message")),
+            None,
+        )?;
+        // The `#123` line wasn't removed from the second commit's message,
+        // because that commit isn't being reworded at all.
+        insta::assert_debug_snapshot!(result, @r#"
+        Succeeded {
+            messages: {
+                NonZeroOid(62fc20d2a290daea0d52bdc2ed2ad4be6491010e): "new message\n",
+            },
+        }
+        "#);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_reword_ignores_edits_to_help_text_and_line_endings() -> eyre::Result<()> {
+        let git = make_git()?;
+        git.init_repo()?;
+        let repo = git.get_repo()?;
+
+        let test1_oid = git.commit_file("test1", 1)?;
+        git.run(&[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fix parser",
+            "-m",
+            "#123 was the cause",
+        ])?;
+        let test2_oid = repo.get_head_info()?.oid.unwrap();
+        let test1_commit = repo.find_commit_or_fail(test1_oid)?;
+        let test2_commit = repo.find_commit_or_fail(test2_oid)?;
+        let commits = [test1_commit.clone(), test2_commit.clone()];
+        let remove_help_text =
+            |message: &str| message.split("# Rewording:").next().unwrap().to_string();
+
+        {
+            // The help text is removed along with the edit, so the last
+            // section no longer ends the same way.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                &commits,
+                |message| {
+                    Ok(remove_help_text(
+                        &message.replace("create test1.txt", "new message"),
+                    ))
+                },
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @r#"
+            Succeeded {
+                messages: {
+                    NonZeroOid(62fc20d2a290daea0d52bdc2ed2ad4be6491010e): "new message\n",
+                },
+            }
+            "#);
+        }
+
+        {
+            // The editor saved the file with Windows line endings.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                &commits,
+                |message| {
+                    Ok(message
+                        .replace("create test1.txt", "new message")
+                        .replace('\n', "\r\n"))
+                },
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @r#"
+            Succeeded {
+                messages: {
+                    NonZeroOid(62fc20d2a290daea0d52bdc2ed2ad4be6491010e): "new message\n",
+                },
+            }
+            "#);
+        }
+
+        {
+            // Only the help text is removed for a single commit.
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages([].to_vec()),
+                std::slice::from_ref(&test2_commit),
+                |message| Ok(remove_help_text(message)),
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @"IdenticalMessage");
+        }
+
+        {
+            let result = prepare_messages(
+                &repo,
+                InitialCommitMessages::Messages(["create test1.txt".to_string()].to_vec()),
+                std::slice::from_ref(&test1_commit),
+                |_message| eyre::bail!("the editor should not be opened"),
+                None,
+            )?;
+            insta::assert_debug_snapshot!(result, @"AlreadyUpToDate");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_reword_discard_rewords_untouched_sections() -> eyre::Result<()> {
+        let git = make_git()?;
+        git.init_repo()?;
+        let repo = git.get_repo()?;
+
+        let test1_oid = git.commit_file("test1", 1)?;
+        let test2_oid = git.commit_file("test2", 2)?;
+        let commits = [
+            repo.find_commit_or_fail(test1_oid)?,
+            repo.find_commit_or_fail(test2_oid)?,
+        ];
+
+        git.run(&["config", "commit.template", "template.txt"])?;
+        git.write_file_txt("template", "This is a template!\n")?;
+
+        // When discarding messages, a section left as it was means "use the
+        // template", not "keep the original message".
+        let result = prepare_messages(
+            &repo,
+            InitialCommitMessages::Discard,
+            &commits,
+            |message| Ok(message.replacen("This is a template!", "new message", 1)),
+            None,
+        )?;
+        let messages: BTreeMap<_, _> = match result {
+            PrepareMessagesResult::Succeeded { messages } => messages.into_iter().collect(),
+            result => eyre::bail!("Unexpected result: {result:?}"),
+        };
+        insta::assert_debug_snapshot!(messages, @r#"
+        {
+            NonZeroOid(62fc20d2a290daea0d52bdc2ed2ad4be6491010e): "new message\n",
+            NonZeroOid(96d1c37a3d4363611c49f7e52186e189a04c531f): "This is a template!\n",
+        }
+        "#);
 
         Ok(())
     }
