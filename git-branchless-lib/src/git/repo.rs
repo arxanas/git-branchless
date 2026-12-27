@@ -1112,11 +1112,7 @@ impl Repo {
             .into_iter()
             .enumerate()
             .filter_map(|(i, remote_name)| match remote_name {
-                Ok(Some(remote_name)) => Some(remote_name.to_owned()),
-                Ok(None) => {
-                    warn!(remote_index = i, "Remote name is empty");
-                    None
-                }
+                Ok(remote_name) => Some(remote_name.to_owned()),
                 Err(_) => {
                     warn!(remote_index = i, "Remote name could not be decoded");
                     None

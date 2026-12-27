@@ -41,6 +41,11 @@
               # Upstream has patch for https://github.com/arxanas/git-branchless/issues/1585 in it, this fails as we have updated already on master
               postPatch = "";
 
+              # nixpkgs still ships libgit2 1.9. Allow libgit2-sys to build its bundled 2.0.
+              preBuild = ''
+                unset LIBGIT2_NO_VENDOR
+              '';
+
               # in case local overrides might confuse upstream maintainers,
               # we do not list them here:
               meta = (removeAttrs meta [ "maintainers" ]) // {
