@@ -140,7 +140,7 @@ pub enum Error {
 
     #[error("no commit with hash {commit_oid:?}: {source}")]
     NoSuchCommit {
-        source: RepoError,
+        source: Box<RepoError>,
         commit_oid: NonZeroOid,
     },
 
@@ -1029,7 +1029,7 @@ impl PhabricatorForge<'_> {
             self.repo
                 .find_commit_or_fail(commit_oid)
                 .map_err(|err| Error::NoSuchCommit {
-                    source: err,
+                    source: Box::new(err),
                     commit_oid,
                 })?;
         let message = commit.get_message_raw();

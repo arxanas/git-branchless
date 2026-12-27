@@ -22,7 +22,10 @@ pub enum ResolveError {
     ParseError { expr: String, source: ParseError },
 
     #[error("evaluation error in {expr:?}: {source}")]
-    EvalError { expr: String, source: EvalError },
+    EvalError {
+        expr: String,
+        source: Box<EvalError>,
+    },
 
     #[error("DAG query error: {source}")]
     DagError { source: eden_dag::Error },
@@ -108,7 +111,7 @@ pub fn resolve_commits(
         })?;
         let commits = eval(effects, repo, dag, &expr).map_err(|err| ResolveError::EvalError {
             expr: revset.clone(),
-            source: err,
+            source: Box::new(err),
         })?;
 
         commit_sets.push(commits);

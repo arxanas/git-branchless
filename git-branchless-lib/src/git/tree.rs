@@ -122,7 +122,7 @@ impl Tree<'_> {
         let mut builder = TreeUpdateBuilder::new();
         let tree_oid = builder
             .remove(path)
-            .create_updated(&repo.inner, &self.inner)
+            .and_then(|builder| builder.create_updated(&repo.inner, &self.inner))
             .map_err(Error::BuildTree)?;
         Ok(make_non_zero_oid(tree_oid))
     }
@@ -137,7 +137,7 @@ impl Tree<'_> {
         let mut builder = TreeUpdateBuilder::new();
         let tree_oid = builder
             .upsert(path, entry.get_oid().into(), entry.get_filemode().into())
-            .create_updated(&repo.inner, &self.inner)
+            .and_then(|builder| builder.create_updated(&repo.inner, &self.inner))
             .map_err(Error::BuildTree)?;
         Ok(make_non_zero_oid(tree_oid))
     }

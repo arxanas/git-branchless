@@ -257,9 +257,7 @@ impl<'repo> Branch<'repo> {
     /// reference name of this branch, instead call `.into_reference().get_name()?`.
     #[instrument]
     pub fn get_name(&self) -> eyre::Result<&str> {
-        self.inner
-            .name()?
-            .ok_or_else(|| eyre::eyre!("Could not decode branch name"))
+        Ok(self.inner.name()?)
     }
 
     /// Get the full reference name of this branch, including the `refs/heads/` or `refs/remotes/`
@@ -339,10 +337,7 @@ impl<'repo> Branch<'repo> {
     /// of `push.remoteDefault`.
     #[instrument]
     pub fn get_push_remote_name(&self) -> eyre::Result<Option<String>> {
-        let branch_name = self
-            .inner
-            .name()?
-            .ok_or_else(|| eyre::eyre!("Branch name was not UTF-8: {self:?}"))?;
+        let branch_name = self.inner.name()?;
         let config = self.repo.get_readonly_config()?;
         if let Some(remote_name) = config.get(format!("branch.{branch_name}.pushRemote"))? {
             Ok(Some(remote_name))
