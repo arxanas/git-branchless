@@ -741,3 +741,23 @@ fn test_reword_message_wrapping() -> eyre::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_reword_keeps_empty_commit() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.commit_file("test1", 1)?;
+    git.run(&["commit", "--allow-empty", "-m", "empty commit"])?;
+
+    git.branchless("reword", &["HEAD^", "--force-rewrite", "--message", "foo"])?;
+
+    let (stdout, _stderr) = git.run(&["log", "--format=%s", "--reverse"])?;
+    assert_eq!(stdout, "create initial.txt\nfoo\nempty commit\n");
+    git.run(&["diff", "--exit-code", "HEAD^", "HEAD"])?;
+
+    Ok(())
+}

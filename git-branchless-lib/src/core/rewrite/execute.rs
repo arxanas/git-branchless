@@ -697,6 +697,7 @@ mod in_memory {
                     if rebased_commit
                         .expect("rebased commit should not be None")
                         .is_empty()
+                        && !original_commit.is_empty()
                     {
                         rewritten_oids.insert(*original_commit_oid, MaybeZeroOid::Zero);
                         maybe_set_skipped_head_new_oid(*original_commit_oid, current_oid);
