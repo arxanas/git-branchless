@@ -1883,3 +1883,72 @@ fn test_test_no_cache() -> eyre::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_test_fix_staged_new_file() -> eyre::Result<()> {
+    let git = make_git()?;
+    git.init_repo()?;
+
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+    git.commit_file("test2", 2)?;
+
+    let (stdout, stderr) = git.branchless(
+        "test",
+        &[
+            "fix",
+            "-x",
+            "git log -1 --format=%s > generated.txt && git add generated.txt && echo scratch > untracked.txt",
+        ],
+    )?;
+    assert!(
+        stdout.contains("Fixed 2 commits"),
+        "expected both commits to be fixed; stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        !stderr.contains("There were staged changes"),
+        "unexpected staged-changes warning; stderr={stderr}"
+    );
+
+    let (head_generated, _) = git.run(&["show", "HEAD:generated.txt"])?;
+    assert_eq!(head_generated.trim(), "create test2.txt");
+    let (parent_generated, _) = git.run(&["show", "HEAD^:generated.txt"])?;
+    assert_eq!(parent_generated.trim(), "create test1.txt");
+
+    let (tree_files, _) = git.run(&["ls-tree", "--name-only", "HEAD"])?;
+    assert!(
+        !tree_files.lines().any(|line| line == "untracked.txt"),
+        "untracked file should not be amended into commit; tree={tree_files}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_test_fix_staged_and_unstaged_changes() -> eyre::Result<()> {
+    let git = make_git()?;
+    git.init_repo()?;
+
+    git.detach_head()?;
+    git.commit_file("test1", 1)?;
+
+    let (stdout, _stderr) = git.branchless(
+        "test",
+        &[
+            "fix",
+            "-x",
+            "echo updated > test1.txt && echo new > added.txt && git add added.txt",
+        ],
+    )?;
+    assert!(
+        stdout.contains("Fixed 1 commit"),
+        "expected commit to be fixed; stdout={stdout}"
+    );
+
+    let (modified, _) = git.run(&["show", "HEAD:test1.txt"])?;
+    assert_eq!(modified.trim(), "updated");
+    let (added, _) = git.run(&["show", "HEAD:added.txt"])?;
+    assert_eq!(added.trim(), "new");
+
+    Ok(())
+}

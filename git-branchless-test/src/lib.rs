@@ -2767,16 +2767,17 @@ To abort testing entirely, run:      {exit127}",
                     (head_info.oid, snapshot)
                 };
                 let snapshot_tree_oid = match snapshot.get_working_copy_changes_type()? {
-                    WorkingCopyChangesType::None | WorkingCopyChangesType::Unstaged => {
+                    WorkingCopyChangesType::None
+                    | WorkingCopyChangesType::Unstaged
+                    | WorkingCopyChangesType::Staged => {
                         let fixed_tree_oid: MaybeZeroOid = snapshot.commit_unstaged.get_tree_oid();
                         fixed_tree_oid.into()
                     }
-                    changes_type @ (WorkingCopyChangesType::Staged
-                    | WorkingCopyChangesType::Conflicts) => {
+                    changes_type @ WorkingCopyChangesType::Conflicts => {
                         // FIXME: surface information about the fix that failed to be applied.
                         warn!(
                             ?changes_type,
-                            "There were staged changes or conflicts in the resulting working copy"
+                            "There were merge conflicts in the resulting working copy"
                         );
                         None
                     }
