@@ -442,6 +442,15 @@ pub fn hook_drop_commit_if_empty(
     old_commit_oid: NonZeroOid,
 ) -> eyre::Result<()> {
     let repo = Repo::from_current_dir()?;
+
+    // Keep commits that were intentionally created empty.
+    if repo
+        .find_commit(old_commit_oid)?
+        .is_some_and(|old_commit| old_commit.is_empty())
+    {
+        return Ok(());
+    }
+
     let head_info = repo.get_head_info()?;
     let head_oid = match head_info.oid {
         Some(head_oid) => head_oid,

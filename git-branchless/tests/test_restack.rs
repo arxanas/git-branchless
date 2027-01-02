@@ -646,3 +646,31 @@ fn test_restack_non_observed_branch_commit() -> eyre::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_restack_on_disk_keeps_empty_commit() -> eyre::Result<()> {
+    let git = make_git()?;
+
+    if !git.supports_committer_date_is_author_date()? {
+        return Ok(());
+    }
+    git.init_repo()?;
+    git.commit_file("test1", 1)?;
+    git.run(&["commit", "--allow-empty", "-m", "empty commit"])?;
+    let (stdout, _stderr) = git.run(&["rev-parse", "HEAD"])?;
+    let empty_oid = stdout.trim().to_string();
+    git.run(&["checkout", "HEAD^"])?;
+    git.run(&["commit", "--amend", "-m", "amended test1"])?;
+
+    let (_stdout, stderr) =
+        git.branchless("restack", &["--on-disk", "--force-rewrite", "all()"])?;
+    assert!(
+        !stderr.contains(&format!("hook-detect-empty-commit {empty_oid}")),
+        "unexpected empty-commit hook for intentionally empty commit:\n{stderr}"
+    );
+    let (stdout, _stderr) = git.run(&["log", "--format=%s", "master"])?;
+    assert_eq!(stdout, "empty commit\namended test1\ncreate initial.txt\n");
+    git.run(&["diff", "--exit-code", "master^", "master"])?;
+
+    Ok(())
+}
